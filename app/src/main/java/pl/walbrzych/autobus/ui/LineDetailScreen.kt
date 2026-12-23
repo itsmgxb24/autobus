@@ -52,16 +52,18 @@ fun LineDetailScreen(
     stop: StopData,
     line: String,
     allStops: List<StopData>,
+    initialVariant: TimetableData?,
     onBack: () -> Unit,
     repository: TransitRepository,
     onFullscreenMap: (TimetableData) -> Unit,
 ) {
-    val variants = remember(allStops, line) {
-        allStops.flatMap { it.timetables }.filter { it.line == line }
-            .distinctBy { "${it.variant}|${it.directionCode}|${it.direction}" }
+    androidx.compose.runtime.DisposableEffect(repository) { onDispose { repository.closeVehicleMap() } }
+    val variants = remember(allStops, line, initialVariant) {
+        val listed = allStops.flatMap { it.timetables }.filter { it.line == line && it.direction.isNotBlank() }
+        (listed + listOfNotNull(initialVariant)).distinctBy { it.variantKey() }
     }
-    var selectedKey by rememberSaveable(stop.id, line) {
-        mutableStateOf(variants.firstOrNull()?.variantKey().orEmpty())
+    var selectedKey by rememberSaveable(stop.id, line, initialVariant?.variantKey()) {
+        mutableStateOf((initialVariant ?: variants.firstOrNull())?.variantKey().orEmpty())
     }
     val selectedVariant = variants.firstOrNull { it.variantKey() == selectedKey } ?: variants.firstOrNull()
     val routeStops = remember(selectedVariant, allStops) {
@@ -82,7 +84,7 @@ fun LineDetailScreen(
             vehicleState = repository.vehicles(line, variant.directionCode)
                 .fold(
                     onSuccess = { VehicleState.Loaded(it) },
-                    onFailure = { VehicleState.Unavailable(it.message ?: "Nie udało się pobrać pozycji pojazdów.") },
+                    onFailure = { VehicleState.Unavailable(it.passengerMessage("Nie udało się pobrać pozycji pojazdów.")) },
                 )
         }
     }
@@ -127,6 +129,7 @@ fun LineDetailScreen(
             item {
                 LineRouteMap(
                     stopsForRoute = routeStops,
+                    routePoints = selectedVariant?.routePoints.orEmpty(),
                     line = line,
                     direction = selectedVariant?.direction.orEmpty(),
                     vehicles = (vehicleState as? VehicleState.Loaded)?.vehicles.orEmpty(),
@@ -143,7 +146,8 @@ fun LineDetailScreen(
                         supportingContent = {
                             Text(
                                 if (routeStops.isEmpty()) "Baza nie zawiera kolejności przystanków dla tego wariantu."
-                                else "Połączono ${routeStops.size} rzeczywistych punktów przystanków w kolejności z KIERUNKI.trasa. Baza nie zawiera geometrii ulic.",
+                                else if (!selectedVariant?.routePoints.isNullOrEmpty()) "Przystanki: ${routeStops.size}. Przebieg trasy z portalu miejskiego."
+                                else "Połączono ${routeStops.size} przystanków w kolejności z rozkładu.",
                             )
                         },
                     )
@@ -158,7 +162,7 @@ fun LineDetailScreen(
             if (routeStops.isEmpty()) {
                 item { Text("Brak przebiegu trasy w pobranej bazie.") }
             } else {
-                items(routeStops, key = { it.id }) { routeStop ->
+                items(routeStops) { routeStop ->
                     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         ListItem(
                             headlineContent = { Text(routeStop.name) },
@@ -183,7 +187,7 @@ private fun VehicleSection(state: VehicleState, directionCode: String, onRequest
             Text("Pozycje pojazdów", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             when (state) {
                 VehicleState.Idle -> Text("Pozycje nie są pobierane automatycznie. Sprawdź je tylko wtedy, gdy są potrzebne.")
-                VehicleState.Loading -> Text("Pobieranie pozycji z serwera MyBus…")
+                VehicleState.Loading -> Text("Pobieranie pozycji pojazdów…")
                 is VehicleState.Loaded -> Text(
                     if (state.vehicles.isEmpty()) "Serwer nie udostępnił teraz pozycji pojazdu dla tego wariantu."
                     else "Serwer udostępnił ${state.vehicles.size} rzeczywistych pozycji; pokazano je na mapie.",

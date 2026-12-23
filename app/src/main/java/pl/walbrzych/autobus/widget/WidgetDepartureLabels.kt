@@ -25,8 +25,9 @@ internal fun widgetDepartureLabel(
     departure: RealTimeDeparture,
     scheduledAt: LocalDateTime?,
     now: LocalDateTime,
-): String = departure.etaMinutes?.let { "Odjazd za $it min" }
-    ?: scheduledAt?.let { widgetScheduledDepartureLabel(it, now) }
+): String = if (departure.boardTime != null && departure.hasSubMinuteEta) "Odjazd za <1 min"
+    else departure.etaMinutes?.let { "Odjazd za $it min" }
+    ?: (departure.boardTime ?: scheduledAt)?.let { widgetScheduledDepartureLabel(it, now) }
     ?: "Odjazd: ${departure.displayValue.trim()}"
 
 internal fun widgetDepartureTimeLabel(

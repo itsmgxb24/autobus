@@ -38,7 +38,12 @@ data class TimetableData(
      * journeys belonging to the preceding service day.
      */
     val departureSeconds: List<Int> = emptyList(),
+    val routePoints: List<RoutePoint> = emptyList(),
+    /** Portal trip IDs aligned with departureSeconds, independent of live course IDs. */
+    val plannedTripIds: List<Long> = emptyList(),
 )
+
+data class RoutePoint(val latitude: Double, val longitude: Double)
 
 /** A departure expanded onto a concrete calendar date. */
 data class Departure(

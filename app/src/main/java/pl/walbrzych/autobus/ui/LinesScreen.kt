@@ -41,7 +41,7 @@ import pl.ruby.lubiechowlabs.autobus.data.StopData
 
 /** The complete line index comes from ODJAZDY/KIERUNKI in the downloaded schedule. */
 @Composable
-fun LinesScreen(stops: List<StopData>, onBack: () -> Unit, onLineClick: (String, StopData) -> Unit) {
+fun LinesScreen(stops: List<StopData>, portal: Boolean, onBack: () -> Unit, onLineClick: (String, StopData) -> Unit) {
     val lines = remember(stops) {
         stops.flatMap { stop -> stop.timetables.map { table -> table.line to stop } }
             .groupBy({ it.first }, { it.second })
@@ -50,7 +50,7 @@ fun LinesScreen(stops: List<StopData>, onBack: () -> Unit, onLineClick: (String,
                 LineIndex(
                     line,
                     coveredStops.distinctBy { it.id },
-                    allTables.map { "${it.variant}|${it.directionCode}|${it.direction}" }.distinct().size,
+                    allTables.filter { it.direction.isNotBlank() }.map { "${it.variant}|${it.directionCode}|${it.direction}" }.distinct().size,
                 )
             }
             .sortedWith(compareBy<LineIndex> { it.line.toIntOrNull() == null }.thenBy { it.line.toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it.line })
@@ -76,7 +76,7 @@ fun LinesScreen(stops: List<StopData>, onBack: () -> Unit, onLineClick: (String,
         ) {
             item {
                 Text(
-                    if (query.isBlank()) "${lines.size} linii z pobranej bazy" else "${matchingLines.size} wyników",
+                    if (query.isBlank()) "${lines.size} linii z pobranej bazy" else "Wyniki: ${matchingLines.size}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -109,7 +109,7 @@ fun LinesScreen(stops: List<StopData>, onBack: () -> Unit, onLineClick: (String,
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
-                    LineRow(entry)
+                    LineRow(entry, portal)
                 }
             }
         }
@@ -122,8 +122,9 @@ fun LinesScreen(stops: List<StopData>, onBack: () -> Unit, onLineClick: (String,
  * room for the icon and line number, leaving every remaining pixel to the route description.
  */
 @Composable
-private fun LineRow(entry: LineIndex) {
-    val direction = entry.stops.first().timetables.firstOrNull { it.line == entry.line }?.direction.orEmpty()
+private fun LineRow(entry: LineIndex, portal: Boolean) {
+    val direction = entry.stops.asSequence().flatMap { it.timetables.asSequence() }
+        .firstOrNull { it.line == entry.line && it.direction.isNotEmpty() }?.direction.orEmpty()
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -154,7 +155,8 @@ private fun LineRow(entry: LineIndex) {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "${entry.variantCount} wariantów · ${entry.stops.size} przystanków z odjazdami",
+                text = if (portal) "Warianty: ${entry.variantCount} · Przystanki w wykazie: ${entry.stops.size}"
+                    else "${entry.variantCount} wariantów · ${entry.stops.size} przystanków z odjazdami",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,

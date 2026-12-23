@@ -23,6 +23,7 @@ import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.CityCatalog
 import pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture
 import pl.ruby.lubiechowlabs.autobus.data.cachedScheduleForCity
+import pl.ruby.lubiechowlabs.autobus.data.widgetSchedule
 import pl.ruby.lubiechowlabs.autobus.data.ScheduleSnapshot
 import pl.ruby.lubiechowlabs.autobus.data.ScheduledDeparture
 import pl.ruby.lubiechowlabs.autobus.data.TransitRepository
@@ -98,7 +99,7 @@ class DeparturesWidgetProvider : AppWidgetProvider() {
         snapshots: MutableMap<Int, ScheduleSnapshot?>,
         realtimeCache: MutableMap<WidgetStopKey, List<RealTimeDeparture>?>,
     ): WidgetContent {
-        val snapshot = if (snapshots.containsKey(configuration.cityId)) snapshots[configuration.cityId] else {
+        val index = if (snapshots.containsKey(configuration.cityId)) snapshots[configuration.cityId] else {
             CityCatalog.byId(configuration.cityId)?.let { city -> cachedScheduleForCity(context, city) }.also {
                 snapshots[configuration.cityId] = it
             }
@@ -109,6 +110,9 @@ class DeparturesWidgetProvider : AppWidgetProvider() {
             departures = listOf(WidgetDeparture("", "Otwórz autoBus i pobierz rozkład", "")),
             refreshAt = null,
         )
+        val snapshot = CityCatalog.byId(configuration.cityId)?.let {
+            widgetSchedule(context, it, setOf(configuration.stopId), index)
+        } ?: index
         val stop = snapshot.stops.firstOrNull { it.id == configuration.stopId }
             ?: return WidgetContent(
                 title = "autoBus",
@@ -136,7 +140,18 @@ class DeparturesWidgetProvider : AppWidgetProvider() {
         // A vehicle without a server connection is absent from GetTimeTableReal.
         // Start from the complete static timetable and overlay only matching live
         // rows, so "Pomiń" still means four departures rather than fewer rows.
-        val rows = if (scheduled.isNotEmpty()) {
+        // The portal board mixes ETA and clock rows. An ETA is not a scheduled time:
+        // use the actual board in order instead of guessing a matching static trip.
+        val rows = if (liveCandidates.firstOrNull()?.boardTime != null) {
+            val lastBoardTime = liveCandidates.mapNotNull { it.boardTime }.max()
+            val board = liveCandidates.take(MAX_DEPARTURES).map {
+                WidgetDeparture(it.line, it.direction, widgetDepartureLabel(it, it.boardTime, now))
+            }
+            val later = scheduled.filter { it.scheduledAt.isAfter(lastBoardTime) }.map {
+                WidgetDeparture(it.timetable.line, it.timetable.direction, widgetScheduledDepartureLabel(it.scheduledAt, now))
+            }
+            (board + later).take(MAX_DEPARTURES)
+        } else if (scheduled.isNotEmpty()) {
             scheduled.map { scheduledDeparture ->
                 val scheduledSeconds = scheduledDeparture.scheduledAt.toLocalTime().toSecondOfDay()
                 val liveDeparture = liveCandidates.firstOrNull {
@@ -166,7 +181,7 @@ class DeparturesWidgetProvider : AppWidgetProvider() {
             }
         }
         val refreshAt = when {
-            liveCandidates.any { it.etaMinutes != null } -> Instant.now().plusSeconds(60)
+            liveCandidates.any { it.etaMinutes != null || it.boardTime != null } -> Instant.now().plusSeconds(60)
             scheduled.isNotEmpty() -> scheduled.first().scheduledAt.atZone(TransitTime.zone).toInstant().plusSeconds(2)
             else -> Instant.now().plusSeconds(NO_DEPARTURE_RETRY_SECONDS)
         }

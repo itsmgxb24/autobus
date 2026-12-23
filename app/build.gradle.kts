@@ -11,8 +11,8 @@ android {
         applicationId = "pl.ruby.lubiechowlabs.autobus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.1.34"
+        versionCode = 36
+        versionName = "2.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

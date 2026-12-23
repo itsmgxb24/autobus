@@ -53,6 +53,7 @@ object DepartureLiveUpdateManager {
     const val EXTRA_CITY_ID = "pl.ruby.lubiechowlabs.autobus.live.CITY_ID"
     const val EXTRA_STOP_ID = "pl.ruby.lubiechowlabs.autobus.live.STOP_ID"
     const val EXTRA_LINE = "pl.ruby.lubiechowlabs.autobus.live.LINE"
+    const val EXTRA_TRIP_ID = "pl.ruby.lubiechowlabs.autobus.live.TRIP_ID"
     const val EXTRA_SCHEDULED_AT = "pl.ruby.lubiechowlabs.autobus.live.SCHEDULED_AT"
 
     private const val CHANNEL_ID = "tracked_departure_live_update"
@@ -159,6 +160,7 @@ object DepartureLiveUpdateManager {
                 .putExtra(EXTRA_CITY_ID, update.cityId)
                 .putExtra(EXTRA_STOP_ID, update.stopId)
                 .putExtra(EXTRA_LINE, update.line)
+                .putExtra(EXTRA_TRIP_ID, update.tripId ?: 0)
                 .putExtra(EXTRA_SCHEDULED_AT, update.scheduledAtMillis),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -250,6 +252,9 @@ internal fun liveUpdatePresentation(
     val time = scheduledAt.atZone(TransitTime.zone).format(DateTimeFormatter.ofPattern("HH:mm"))
     val eta = realtime?.etaMinutes
     return when {
+        realtime?.hasSubMinuteEta == true -> LiveUpdatePresentation(
+            statusChip = "${update.line} • <1 min", detail = "Przyjazd za mniej niż minutę",
+        )
         eta != null && eta > 0 -> LiveUpdatePresentation(
             statusChip = "${update.line} • $eta min",
             detail = "Przyjazd za $eta min",
@@ -274,12 +279,12 @@ internal fun shouldEndTracking(
     // Keep the user-selected notification through a network outage. A course can
     // be delayed much longer than ten minutes, so end only after the server
     // actually responds without an ETA for that course.
-    if (!serverResponded) return false
+    if (!serverResponded || realtime?.hasSubMinuteEta == true) return false
     return now.isAfter(scheduledAt.plusSeconds(60)) && (realtime == null || realtime.etaMinutes == null || realtime.etaMinutes <= 0)
 }
 
 private fun RealTimeDeparture.matches(update: DepartureLiveUpdate): Boolean =
-    (update.tripId != null && tripId == update.tripId) ||
+    (update.tripId != null && tripId == update.tripId && line == update.line) ||
         (line == update.line && scheduledSeconds == update.scheduledSeconds &&
             (update.direction.isBlank() || direction == update.direction))
 

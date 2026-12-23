@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import pl.ruby.lubiechowlabs.autobus.MainActivity
 import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.CityCatalog
-import pl.ruby.lubiechowlabs.autobus.data.cachedScheduleForCity
+import pl.ruby.lubiechowlabs.autobus.data.widgetSchedule
 import pl.ruby.lubiechowlabs.autobus.data.TransitTime
 
 /**
@@ -79,13 +79,13 @@ class LineDeparturesWidgetProvider : AppWidgetProvider() {
             ?: return Content("autoBus", "Wybierz linię w konfiguracji", emptyList(), null)
         val city = CityCatalog.byId(configuration.cityId)
             ?: return Content("autoBus", "Miasto niedostępne", emptyList(), null)
-        val snapshot = cachedScheduleForCity(context, city)
+        val snapshot = widgetSchedule(context, city, setOf(configuration.stopId))
             ?: return Content("Linia $line", "Brak zapisanego rozkładu", emptyList(), null)
         val stop = snapshot.stops.firstOrNull { it.id == configuration.stopId }
             ?: return Content("Linia $line", "Przystanek niedostępny", emptyList(), null)
         val now = TransitTime.now()
         val departures = selectLineWidgetDepartures(snapshot, stop, line, now)
-        val directions = stop.timetables
+        val directions = if (snapshot.portalRoutes.isNotEmpty()) "Według rozkładu" else stop.timetables
             .asSequence()
             .filter { it.line == line }
             .map { it.direction }

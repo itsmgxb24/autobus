@@ -15,8 +15,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -95,6 +98,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import pl.ruby.lubiechowlabs.autobus.data.WalbrzychApi
+import pl.ruby.lubiechowlabs.autobus.data.isWalbrzych
+import androidx.compose.material3.RadioButton
+import pl.ruby.lubiechowlabs.autobus.data.TimetableData
 import pl.ruby.lubiechowlabs.autobus.data.ScheduleSnapshot
 import pl.ruby.lubiechowlabs.autobus.data.SyncResult
 import pl.ruby.lubiechowlabs.autobus.data.CityCatalog
@@ -141,7 +148,7 @@ private object Routes {
     const val VEHICLE = "vehicle/{sideNumber}/{departureId}/{stopId}/{line}"
     const val VEHICLE_PREFIX = "vehicle/"
     const val LINES = "lines"
-    const val LINE = "line/{stopId}/{lineId}"
+    const val LINE = "line/{stopId}/{lineId}?variant={variant}"
     const val LINE_PREFIX = "line/"
     const val LINE_MAP = "line_map/{stopId}/{lineId}/{variantKey}"
     const val LINE_MAP_PREFIX = "line_map/"
@@ -381,13 +388,20 @@ private fun CityAppContent(
     val context = LocalContext.current.applicationContext
     val interfacePreferences = remember(context) { UserInterfacePreferences(context) }
     var useHttps by remember { mutableStateOf(interfacePreferences.useHttps()) }
-    val repository = remember(context, city.id, useHttps) { TransitRepository(context, city, useHttps) }
+    var api by remember(city.id) { mutableStateOf(interfacePreferences.walbrzychApi()) }
+    val repository = remember(context, city.id, useHttps, api) { TransitRepository(context, city, useHttps, api) }
+    val changeApi: (WalbrzychApi) -> Unit = { selected ->
+        if (api != selected) {
+            interfacePreferences.setWalbrzychApi(selected)
+            api = selected
+        }
+    }
     val scope = rememberCoroutineScope()
     var retryKey by remember(city.id) { mutableIntStateOf(0) }
-    var snapshot by remember(city.id) { mutableStateOf<ScheduleSnapshot?>(null) }
-    var initialError by remember(city.id) { mutableStateOf<String?>(null) }
-    var syncing by remember(city.id) { mutableStateOf(false) }
-    var syncNotice by remember(city.id) { mutableStateOf<String?>(null) }
+    var snapshot by remember(city.id, api) { mutableStateOf<ScheduleSnapshot?>(null) }
+    var initialError by remember(city.id, api) { mutableStateOf<String?>(null) }
+    var syncing by remember(city.id, api) { mutableStateOf(false) }
+    var syncNotice by remember(city.id, api) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(repository, retryKey) {
         initialError = null
@@ -403,7 +417,7 @@ private fun CityAppContent(
                 FavoriteDeparturesWidgetProvider.requestRefresh(context)
                 syncNotice = if (result is SyncResult.Downloaded) "Pobrano nowszy rozkład." else "Rozkład jest aktualny."
             }.onFailure { error ->
-                syncNotice = "Pracujesz na ostatnim zapisanym rozkładzie: ${error.message ?: "brak połączenia"}."
+                syncNotice = "Wyświetlam zapisany rozkład. ${error.passengerMessage("Nie udało się pobrać aktualizacji.")}"
             }
             syncing = false
         } else {
@@ -415,7 +429,7 @@ private fun CityAppContent(
                 LineDeparturesWidgetProvider.requestRefresh(context)
                 FavoriteDeparturesWidgetProvider.requestRefresh(context)
             }
-                .onFailure { initialError = it.message ?: "Nie udało się pobrać rozkładu." }
+                .onFailure { initialError = it.passengerMessage("Nie udało się pobrać rozkładu.") }
             syncing = false
         }
     }
@@ -432,7 +446,7 @@ private fun CityAppContent(
                 FavoriteDeparturesWidgetProvider.requestRefresh(context)
                 syncNotice = if (result is SyncResult.Downloaded) "Pobrano nowszy rozkład." else "Rozkład jest aktualny."
             }.onFailure { error ->
-                syncNotice = "Aktualizacja nie powiodła się: ${error.message ?: "brak połączenia"}."
+                syncNotice = error.passengerMessage("Nie udało się zaktualizować rozkładu.")
             }
             syncing = false
         }
@@ -443,7 +457,8 @@ private fun CityAppContent(
             LoadingScreen(city.name, onChangeCity)
         }
         snapshot == null -> NavigationDestinationSurface {
-            ErrorScreen(initialError.orEmpty(), retry = { retryKey++ }, onChangeCity = onChangeCity)
+            ErrorScreen(initialError.orEmpty(), retry = { retryKey++ }, onChangeCity = onChangeCity,
+                api = api.takeIf { city.isWalbrzych }, onApiChange = changeApi)
         }
         else -> TransitNavigation(
             snapshot = snapshot!!,
@@ -455,6 +470,8 @@ private fun CityAppContent(
             onChangeCity = onChangeCity,
             liveUpdateTarget = liveUpdateTarget,
             useHttps = useHttps,
+            api = api.takeIf { city.isWalbrzych },
+            onApiChange = changeApi,
             onUseHttpsChange = { enabled ->
                 interfacePreferences.setUseHttps(enabled)
                 useHttps = enabled
@@ -479,8 +496,16 @@ private fun TransitNavigation(
     liveUpdateTarget: DepartureOpenTarget?,
     useHttps: Boolean,
     onUseHttpsChange: (Boolean) -> Unit,
+    api: WalbrzychApi?,
+    onApiChange: (WalbrzychApi) -> Unit,
 ) {
-    val stops = snapshot.stops
+    val emptyLines = if (snapshot.portalRoutes.isNotEmpty()) repository.emptyPortalLines.collectAsState().value else emptyMap()
+    val stops = remember(snapshot, emptyLines) {
+        if (emptyLines.isEmpty()) snapshot.stops else snapshot.stops.map { stop ->
+            val excluded = emptyLines[stop.id] ?: return@map stop
+            stop.copy(timetables = stop.timetables.filterNot { it.line in excluded })
+        }
+    }
     val context = LocalContext.current.applicationContext
     val preferences = remember(context) { UserInterfacePreferences(context) }
     var showStopsWithoutLines by remember(city.id) {
@@ -620,9 +645,10 @@ private fun TransitNavigation(
                     NavigationDestinationSurface {
                         LinesScreen(
                             stops = displayedStops,
+                            portal = snapshot.portalRoutes.isNotEmpty(),
                             onBack = navController::popBackStack,
                             onLineClick = { line, representativeStop ->
-                                navController.navigate("${Routes.LINE_PREFIX}${representativeStop.id}/$line")
+                                navController.navigate("${Routes.LINE_PREFIX}${representativeStop.id}/${Uri.encode(line)}")
                             },
                         )
                     }
@@ -675,6 +701,8 @@ private fun TransitNavigation(
                 ) {
                     NavigationDestinationSurface {
                         SettingsScheduleScreen(
+                            repository = repository,
+                            walbrzych = city.isWalbrzych,
                             snapshot = snapshot,
                             syncing = syncing,
                             syncNotice = syncNotice,
@@ -728,6 +756,8 @@ private fun TransitNavigation(
                 ) {
                     NavigationDestinationSurface {
                         SettingsDeveloperScreen(
+                            api = api,
+                            onApiChange = onApiChange,
                             onBack = navController::popBackStack,
                             showStopsWithoutLines = showStopsWithoutLines,
                             onShowStopsWithoutLinesChange = { show ->
@@ -814,7 +844,12 @@ private fun TransitNavigation(
                         else StopDetailScreen(
                             stop = stop,
                             onBack = navController::popBackStack,
-                            onLineClick = { line -> navController.navigate("${Routes.LINE_PREFIX}${stop.id}/$line") },
+                            onLineClick = { line -> navController.navigate("${Routes.LINE_PREFIX}${stop.id}/${Uri.encode(line)}") },
+                            onVariantClick = { table ->
+                                navController.navigate(
+                                    "${Routes.LINE_PREFIX}${stop.id}/${Uri.encode(table.line)}?variant=${Uri.encode(table.variantKey())}",
+                                )
+                            },
                             cityId = city.id,
                             markTrackableDepartures = markTrackableDepartures,
                             markInvalidMidnightDepartures = markInvalidMidnightDepartures,
@@ -867,6 +902,7 @@ private fun TransitNavigation(
                 arguments = listOf(
                     navArgument("stopId") { type = NavType.StringType },
                     navArgument("lineId") { type = NavType.StringType },
+                    navArgument("variant") { type = NavType.StringType; nullable = true; defaultValue = null },
                 ),
                 enterTransition = { detailEnterFromRight() },
                 popExitTransition = { detailPopExitToRight() },
@@ -875,18 +911,22 @@ private fun TransitNavigation(
                         val stop = stops.firstOrNull { it.id == entry.arguments?.getString("stopId") }
                         val line = entry.arguments?.getString("lineId")
                         if (stop == null || line.isNullOrBlank()) MissingScreen("Nie znaleziono linii.", navController::popBackStack)
-                        else LineDetailScreen(
-                            stop = stop,
-                            line = line,
-                            allStops = stops,
-                            onBack = navController::popBackStack,
-                            repository = repository,
-                            onFullscreenMap = { variant ->
-                                navController.navigate(
-                                    "${Routes.LINE_MAP_PREFIX}${stop.id}/${Uri.encode(line)}/${Uri.encode(variant.variantKey())}",
-                                )
-                            },
-                        )
+                        else WithLineVariant(snapshot, stop, line, entry.arguments?.getString("variant"),
+                            repository, navController::popBackStack) { selected ->
+                            LineDetailScreen(
+                                stop = stop,
+                                line = line,
+                                allStops = stops,
+                                initialVariant = selected,
+                                onBack = navController::popBackStack,
+                                repository = repository,
+                                onFullscreenMap = { variant ->
+                                    navController.navigate(
+                                        "${Routes.LINE_MAP_PREFIX}${stop.id}/${Uri.encode(line)}/${Uri.encode(variant.variantKey())}",
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             composable(
@@ -903,23 +943,16 @@ private fun TransitNavigation(
                     val stop = stops.firstOrNull { it.id == entry.arguments?.getString("stopId") }
                     val line = entry.arguments?.getString("lineId")
                     val variantKey = entry.arguments?.getString("variantKey")
-                    val variant = line?.let { selectedLine ->
-                        stops.flatMap { it.timetables }
-                            .filter { it.line == selectedLine }
-                            .distinctBy { it.variantKey() }
-                            .firstOrNull { it.variantKey() == variantKey }
-                    }
-                    val routeStops = variant?.let { selectedVariant ->
-                        val stopsById = stops.associateBy { it.id }
-                        selectedVariant.routeStopIds.mapNotNull(stopsById::get)
-                    }.orEmpty()
-                    if (stop == null || line.isNullOrBlank() || variant == null) {
+                    if (stop == null || line.isNullOrBlank() || variantKey == null) {
                         MissingScreen("Nie znaleziono przebiegu linii.", navController::popBackStack)
-                    } else {
+                    } else WithLineVariant(snapshot, stop, line, variantKey, repository, navController::popBackStack) { selected ->
+                        val variant = requireNotNull(selected)
+                        val stopsById = stops.associateBy { it.id }
                         FullscreenLineRouteMap(
-                            stopsForRoute = routeStops,
+                            stopsForRoute = variant.routeStopIds.mapNotNull(stopsById::get),
                             line = line,
                             direction = variant.direction,
+                            routePoints = variant.routePoints,
                             onBack = navController::popBackStack,
                             onStopClick = onStopClick,
                         )
@@ -1319,6 +1352,8 @@ private fun SettingsCityScreen(city: CityConfig, onBack: () -> Unit, onChangeCit
 
 @Composable
 private fun SettingsScheduleScreen(
+    repository: TransitRepository,
+    walbrzych: Boolean,
     snapshot: ScheduleSnapshot,
     syncing: Boolean,
     syncNotice: String?,
@@ -1328,6 +1363,11 @@ private fun SettingsScheduleScreen(
     Column(Modifier.fillMaxSize()) {
         SettingsDetailTopBar("Ustawienia rozkładu", onBack)
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            if (walbrzych) item {
+                val portal = snapshot.portalRoutes.isNotEmpty()
+                Text(if (portal) "Źródło rozkładu · rozklad.walbrzych.eu" else "Źródło rozkładu · MyBus",
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
+            }
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -1347,6 +1387,9 @@ private fun SettingsScheduleScreen(
                         },
                     )
                 }
+            }
+            if (snapshot.portalRoutes.isNotEmpty()) item {
+                OfflineDownload(repository, snapshot)
             }
         }
     }
@@ -1569,10 +1612,13 @@ private fun SettingsDeveloperScreen(
     onMarkInvalidMidnightDeparturesChange: (Boolean) -> Unit,
     useHttps: Boolean,
     onUseHttpsChange: (Boolean) -> Unit,
+    api: WalbrzychApi?,
+    onApiChange: (WalbrzychApi) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         SettingsDetailTopBar("Opcje deweloperskie", onBack)
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            if (api != null) item { WalbrzychApiPicker(api, onApiChange) }
             item {
                 Surface(
                     onClick = { onUseHttpsChange(!useHttps) },
@@ -1850,15 +1896,16 @@ private fun LoadingScreen(cityName: String, onChangeCity: () -> Unit) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         CircularProgressIndicator()
         Spacer(Modifier.height(16.dp))
-        Text("Pobieranie pełnego rozkładu dla $cityName…")
+        Text("Pobieranie danych dla $cityName…")
         TextButton(onClick = onChangeCity) { Text("Wybierz inne miasto") }
     }
 }
 
 @Composable
-private fun ErrorScreen(message: String, retry: () -> Unit, onChangeCity: () -> Unit) {
+private fun ErrorScreen(message: String, retry: () -> Unit, onChangeCity: () -> Unit,
+    api: WalbrzychApi?, onApiChange: (WalbrzychApi) -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -1866,6 +1913,7 @@ private fun ErrorScreen(message: String, retry: () -> Unit, onChangeCity: () -> 
         Spacer(Modifier.height(12.dp))
         Text("Nie udało się wczytać danych", style = MaterialTheme.typography.titleLarge)
         Text(message, style = MaterialTheme.typography.bodyMedium)
+        if (api != null) WalbrzychApiPicker(api, onApiChange)
         TextButton(onClick = retry) { Text("Spróbuj ponownie") }
         TextButton(onClick = onChangeCity) { Text("Wybierz inne miasto") }
     }
@@ -1891,4 +1939,109 @@ private fun EmptySearch() {
     }
 }
 
+@Composable
+private fun WalbrzychApiPicker(api: WalbrzychApi, onChange: (WalbrzychApi) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        SettingsGroupTitle("API Wałbrzycha")
+        SettingsGroup {
+            WalbrzychApi.entries.forEach { option ->
+                Row(Modifier.fillMaxWidth().clickable { onChange(option) }.padding(vertical = 12.dp, horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = api == option, onClick = null)
+                    Text(option.label, modifier = Modifier.padding(start = 12.dp))
+                }
+            }
+        }
+        Text("Portal zawsze korzysta z HTTPS. Przełącznik HTTPS dotyczy MyBus.",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+    }
+}
+
+@Composable
+private fun OfflineDownload(repository: TransitRepository, snapshot: ScheduleSnapshot) {
+    val scope = rememberCoroutineScope()
+    var job by remember(repository, snapshot) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var status by remember(repository, snapshot) { mutableStateOf("") }
+    androidx.compose.runtime.DisposableEffect(repository, snapshot) { onDispose { job?.cancel() } }
+    Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Rozkład offline", style = MaterialTheme.typography.titleMedium)
+        Text("Aplikacja zapisuje rozkłady otwieranych przystanków. Pobranie wszystkich może potrwać kilkanaście minut. Pozostań na tym ekranie. Po przerwaniu możesz wznowić pobieranie.")
+        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = {
+            if (job != null) job?.cancel() else job = scope.launch {
+                try {
+                    repository.downloadOffline(snapshot) { done, total -> status = "Przystanki: $done z $total" }
+                    status = "Zapisano wszystkie przystanki tej wersji."
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    status = "Wstrzymano pobieranie."
+                    throw cancelled
+                } catch (failure: Exception) {
+                    status = "Pobieranie przerwane. ${failure.passengerMessage("Spróbuj ponownie później.")}"
+                } finally {
+                    job = null
+                }
+            }
+        }) { Text(if (job == null) "Pobierz wszystkie przystanki" else "Wstrzymaj") }
+    }
+}
+
 private const val STOP_PAGE_SIZE = 5
+
+/** GetTracks and GetBusStopTimeTable may name the same variant differently. */
+internal fun List<TimetableData>.findLineVariant(key: String, portal: Boolean): TimetableData? =
+    firstOrNull { it.variantKey() == key } ?: if (portal) {
+        val id = key.substringBefore('|')
+        firstOrNull { id.isNotBlank() && it.variant == id }
+    } else null
+
+@Composable
+private fun WithLineVariant(
+    snapshot: ScheduleSnapshot,
+    stop: StopData,
+    line: String,
+    key: String?,
+    repository: TransitRepository,
+    onBack: () -> Unit,
+    content: @Composable (TimetableData?) -> Unit,
+) {
+    if (key == null) {
+        content(null)
+        return
+    }
+    val portal = snapshot.portalRoutes.isNotEmpty()
+    val listed = remember(snapshot, line, key) {
+        snapshot.stops.flatMap { it.timetables }.filter { it.line == line }.findLineVariant(key, portal)
+    }
+    if (listed != null) {
+        content(listed)
+        return
+    }
+    if (!portal) {
+        MissingScreen("Nie znaleziono wybranego wariantu.", onBack)
+        return
+    }
+    // A minor variant may be available only in the timetable of a specific trip.
+    var route by remember(snapshot, stop.id, line, key) { mutableStateOf<Result<TimetableData>?>(null) }
+    LaunchedEffect(repository, snapshot, stop.id, line, key) {
+        route = try {
+            val details = repository.scheduleForStops(snapshot, setOf(stop.id))
+            require(details.portalRoutes.isNotEmpty())
+            val table = details.stops.first { it.id == stop.id }.timetables.first {
+                it.line == line && it.variantKey() == key
+            }
+            Result.success(repository.portalTripRoute(snapshot, stop.id, table))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+    val loaded = route
+    when {
+        loaded == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        loaded.isSuccess -> content(loaded.getOrThrow())
+        else -> MissingScreen(loaded.exceptionOrNull()!!.passengerMessage("Brak trasy wybranego wariantu."), onBack)
+    }
+}

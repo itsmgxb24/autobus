@@ -11,8 +11,19 @@ class TransitRepository(
     context: Context,
     private val city: CityConfig,
     useHttps: Boolean = UserInterfacePreferences(context).useHttps(),
+    api: WalbrzychApi = UserInterfacePreferences(context).walbrzychApi(),
 ) {
     private val appContext = context.applicationContext
+    private val source = if (city.isWalbrzych) api else WalbrzychApi.MYBUS
+    private val portal by lazy { WalbrzychPortal.instance(appContext.filesDir) }
+    private val gps = lazy { WalbrzychGps(appContext) }
+
+    internal val emptyPortalLines get() = portal.emptyLines
+
+    fun closeVehicleMap() {
+        if (gps.isInitialized()) gps.value.close()
+    }
+
     private val myBusStore by lazy { ScheduleFileStore(appContext, city.id) }
     private val gtfsStore by lazy { GtfsScheduleStore(appContext, city.id) }
     private val myBusService by lazy {
@@ -22,17 +33,47 @@ class TransitRepository(
     private val zditmClient by lazy { ZditmGtfsClient() }
     private val zditmRealtime by lazy { ZditmRealtimeRepository(gtfsStore, zditmClient) }
 
-    suspend fun cachedSchedule(): ScheduleSnapshot? = withContext(Dispatchers.IO) {
-        when (city.dataSource) {
-            CityDataSource.MYBUS -> myBusStore.cachedSnapshot()
-            CityDataSource.ZDITM_GTFS -> gtfsStore.cachedSnapshot()
+    suspend fun cachedSchedule(): ScheduleSnapshot? = withContext(Dispatchers.IO) { cachedIndex() }
+
+    internal fun cachedIndex(): ScheduleSnapshot? = when (city.dataSource) {
+        CityDataSource.MYBUS -> when (source) {
+            WalbrzychApi.PORTAL -> portal.cached()
+            WalbrzychApi.MYBUS -> myBusStore.cachedSnapshot()
+            WalbrzychApi.AUTO -> portal.cached() ?: myBusStore.cachedSnapshot()
         }
+        CityDataSource.ZDITM_GTFS -> gtfsStore.cachedSnapshot()
     }
 
     fun cacheIntegrity(): ScheduleIntegrityReport? = when (city.dataSource) {
-        CityDataSource.MYBUS -> myBusStore.activeIntegrity()
+        CityDataSource.MYBUS -> when (source) {
+            WalbrzychApi.PORTAL -> portal.integrity()
+            WalbrzychApi.MYBUS -> myBusStore.activeIntegrity()
+            WalbrzychApi.AUTO -> portal.integrity() ?: myBusStore.activeIntegrity()
+        }
         CityDataSource.ZDITM_GTFS -> gtfsStore.activeIntegrity()
     }
+
+    suspend fun scheduleForStops(index: ScheduleSnapshot, ids: Set<String>): ScheduleSnapshot =
+        withContext(Dispatchers.IO) {
+            if (index.portalRoutes.isEmpty()) return@withContext index
+            source.request({ portal.forStops(index, ids) }) {
+                val local = myBusStore.cachedSnapshot() ?: myBusSync.synchronize().snapshot
+                require(local.stops.map { it.id }.containsAll(ids)) { "Brak przystanku w MyBus." }
+                local
+            }
+        }
+
+    internal suspend fun portalTripRoute(index: ScheduleSnapshot, stopId: String, table: TimetableData) =
+        withContext(Dispatchers.IO) {
+            require(source != WalbrzychApi.MYBUS && index.portalRoutes.isNotEmpty())
+            portal.tripRoute(index, stopId, table)
+        }
+
+    suspend fun downloadOffline(index: ScheduleSnapshot, progress: (Int, Int) -> Unit) =
+        withContext(Dispatchers.IO) {
+            require(source != WalbrzychApi.MYBUS && index.portalRoutes.isNotEmpty())
+            portal.downloadAll(index, progress)
+        }
 
     suspend fun loadInitial(): Result<ScheduleSnapshot> = withContext(Dispatchers.IO) {
         cachedSchedule()?.let(Result.Companion::success) ?: synchronize().map { it.snapshot }
@@ -41,7 +82,7 @@ class TransitRepository(
     suspend fun synchronize(): Result<SyncResult> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> myBusSync.synchronize()
+                CityDataSource.MYBUS -> source.request({ portal.synchronize() }, { myBusSync.synchronize() })
                 CityDataSource.ZDITM_GTFS -> synchronizeZditm()
             }
         }
@@ -50,7 +91,9 @@ class TransitRepository(
     suspend fun realTimeDepartures(stopId: String): Result<RealTimeDepartures> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> myBusService.realTimeDepartures(stopId.toInt())
+                CityDataSource.MYBUS -> source.request({ portal.departures(stopId) }) {
+                    myBusService.realTimeDepartures(stopId.toInt())
+                }
                 CityDataSource.ZDITM_GTFS -> zditmRealtime.departures(stopId)
             }
         }
@@ -60,7 +103,12 @@ class TransitRepository(
     suspend fun departureInfo(date: LocalDate, stopId: String, uniqueTripId: Long): Result<DepartureInfo?> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> myBusService.departureInfo(date, stopId.toInt(), uniqueTripId)
+                CityDataSource.MYBUS -> if (source != WalbrzychApi.MYBUS && portal.cached() != null) {
+                    // Portal tripId and MyBus nUqTripId are not interchangeable.
+                    portal.departureInfo(date, stopId, uniqueTripId)
+                } else if (source != WalbrzychApi.PORTAL) {
+                    myBusService.departureInfo(date, stopId.toInt(), uniqueTripId)
+                } else null
                 CityDataSource.ZDITM_GTFS -> null
             }
         }
@@ -69,7 +117,9 @@ class TransitRepository(
     suspend fun vehicles(line: String, directionCode: String): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> myBusService.vehicles(line, directionCode)
+                CityDataSource.MYBUS -> source.request({ gps.value.vehicles(line, directionCode) }) {
+                    myBusService.vehicles(line, directionCode)
+                }
                 CityDataSource.ZDITM_GTFS -> zditmRealtime.vehicles().filter { vehicle ->
                     vehicle.line == line && (directionCode.isBlank() || vehicle.directionCode == directionCode)
                 }
@@ -77,10 +127,12 @@ class TransitRepository(
         }
     }
 
-    suspend fun vehiclesBySideNumber(sideNumber: Int): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
+    suspend fun vehiclesBySideNumber(sideNumber: Int, line: String): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> myBusService.vehiclesBySideNumber(sideNumber)
+                CityDataSource.MYBUS -> source.request({ gps.value.vehicles(line, number = sideNumber) }) {
+                    myBusService.vehiclesBySideNumber(sideNumber)
+                }
                 CityDataSource.ZDITM_GTFS -> zditmRealtime.vehicles().filter { it.sideNumber == sideNumber }
             }
         }
@@ -96,10 +148,22 @@ class TransitRepository(
     }
 }
 
-/** Used by widgets, which read the same city-scoped atomic cache as the app. */
-fun cachedScheduleForCity(context: Context, city: CityConfig): ScheduleSnapshot? = when (city.dataSource) {
-    CityDataSource.MYBUS -> ScheduleFileStore(context.applicationContext, city.id).cachedSnapshot()
-    CityDataSource.ZDITM_GTFS -> GtfsScheduleStore(context.applicationContext, city.id).cachedSnapshot()
+/** Configuration screens only need the list of stops and lines. */
+fun cachedScheduleForCity(context: Context, city: CityConfig): ScheduleSnapshot? =
+    TransitRepository(context, city).cachedIndex()
+
+suspend fun widgetSchedule(context: Context, city: CityConfig, ids: Set<String>,
+    index: ScheduleSnapshot? = cachedScheduleForCity(context, city)): ScheduleSnapshot? {
+    if (index == null || index.portalRoutes.isEmpty()) return index
+    return kotlinx.coroutines.withTimeoutOrNull(7_000) {
+        try {
+            TransitRepository(context, city).scheduleForStops(index, ids)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    } ?: WalbrzychPortal.instance(context.filesDir).forStops(index, ids, cachedOnly = true)
 }
 
 private val SyncResult.snapshot: ScheduleSnapshot

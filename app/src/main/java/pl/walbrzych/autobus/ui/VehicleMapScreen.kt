@@ -77,6 +77,7 @@ fun VehicleMapScreen(
     snapshot: ScheduleSnapshot,
     onBack: () -> Unit,
 ) {
+    androidx.compose.runtime.DisposableEffect(repository) { onDispose { repository.closeVehicleMap() } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshRequest by remember { mutableIntStateOf(0) }
     var state by remember(target) { mutableStateOf<VehiclePositionState>(VehiclePositionState.Loading) }
@@ -86,11 +87,11 @@ fun VehicleMapScreen(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 refreshing = true
-                state = repository.vehiclesBySideNumber(target.sideNumber).fold(
+                state = repository.vehiclesBySideNumber(target.sideNumber, target.line).fold(
                     onSuccess = { vehicles -> vehicleMapContent(target, snapshot, repository, vehicles) },
                     onFailure = { error ->
                         VehiclePositionState.Unavailable(
-                            error.message ?: "Nie udało się pobrać pozycji pojazdu.",
+                            error.passengerMessage("Nie udało się pobrać pozycji pojazdu."),
                         )
                     },
                 )
@@ -172,6 +173,15 @@ private suspend fun vehicleMapContent(
         sideNumber = target.sideNumber,
         departureId = target.departureId,
     ) ?: return VehiclePositionState.Unavailable("Pozycja pojazdu jest obecnie niedostępna.")
+    val next = vehicle.upcomingStops.firstOrNull()
+    if (next != null) {
+        val byId = snapshot.stops.associateBy { it.id }
+        return VehiclePositionState.Available(VehicleMapContent(
+            vehicle, vehicle.destination, next.name, next.id,
+            if (next.seconds < 60) "<1 m" else "${next.seconds / 60} m",
+            vehicle.upcomingStops.mapNotNull { byId[it.id] },
+        ))
+    }
     val progress = vehicleRouteProgress(snapshot, target.departureStopId, target.line, vehicle)
     val nextStop = snapshot.stops.firstOrNull { it.id == progress?.nextStopId }
         ?: snapshot.stops.firstOrNull { it.id == target.departureStopId }

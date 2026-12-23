@@ -25,6 +25,8 @@ data class ScheduleSnapshot(
     val calendar: Map<LocalDate, String>,
     val version: ScheduleVersion,
     val lastSuccessfulUpdate: Instant,
+    /** Only the Wałbrzych portal uses version-specific route IDs and per-stop downloads. */
+    val portalRoutes: Map<String, Int> = emptyMap(),
 )
 
 /** A date can activate multiple GTFS service IDs, while MyBus has one day code. */
@@ -50,6 +52,8 @@ data class RealTimeDeparture(
     val vehicleNumber: Int?,
     /** Raw `n` from GetTimeTableReal; absent, blank and malformed values are zero. */
     val n: Int = 0,
+    /** A board prediction has no published scheduled time. Keep its actual date for midnight. */
+    val boardTime: java.time.LocalDateTime? = null,
 ) {
     /** A valid MyBus clock value belongs to one calendar day. */
     val hasInvalidScheduledTime: Boolean
@@ -72,6 +76,11 @@ data class RealTimeDeparture(
      * a future course strictly closer than thirty minutes.
      */
     fun stopDetailDepartureLabel(serverTime: LocalTime): String {
+        if (boardTime != null) return when {
+            hasSubMinuteEta -> "Odjazd za <1 min"
+            etaMinutes != null -> "Odjazd za $etaMinutes min"
+            else -> "Odjazd: ${boardTime.format(TIME_FORMAT)}"
+        }
         val scheduledTime = scheduledTimeOrNull() ?: return "Odjazd: —"
         var secondsUntilDeparture = Duration.between(serverTime, scheduledTime).seconds
         // The API provides only a clock value. Around midnight, a small early-morning
@@ -119,6 +128,7 @@ data class RealTimeDepartures(
     val serverTime: String,
     val notice: String?,
     val departures: List<RealTimeDeparture>,
+    val serviceDayCode: String? = null,
 )
 
 /** Response of GetDepartureInfo; it is available only with a planner-provided nUqTripId. */
@@ -154,7 +164,10 @@ data class LiveVehicle(
     /** Next course (`nk`), which must not be treated as the currently active course. */
     val nextCourseId: Long? = null,
     val status: String = "",
+    val upcomingStops: List<VehicleStop> = emptyList(),
 )
+
+data class VehicleStop(val id: String, val name: String, val seconds: Int)
 
 /** Human destination from GetVehicles `op`, without MyBus' optional via-stops suffix. */
 fun LiveVehicle.destinationLabel(): String = destination.trim()

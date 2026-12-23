@@ -10,6 +10,7 @@ data class DepartureOpenTarget(
     val stopId: String,
     val line: String,
     val scheduledAtMillis: Long,
+    val tripId: Int? = null,
 )
 
 /** Retains the notification target until the Compose navigation graph consumes it. */
@@ -24,7 +25,8 @@ object DepartureLiveUpdateNavigation {
         val line = intent.getStringExtra(DepartureLiveUpdateManager.EXTRA_LINE)
         val scheduledAt = intent.getLongExtra(DepartureLiveUpdateManager.EXTRA_SCHEDULED_AT, 0)
         if (cityId >= 0 && !stopId.isNullOrBlank() && !line.isNullOrBlank() && scheduledAt > 0) {
-            mutableTarget.value = DepartureOpenTarget(cityId, stopId, line, scheduledAt)
+            val tripId = intent.getIntExtra(DepartureLiveUpdateManager.EXTRA_TRIP_ID, 0).takeIf { it > 0 }
+            mutableTarget.value = DepartureOpenTarget(cityId, stopId, line, scheduledAt, tripId)
         }
     }
 

@@ -44,6 +44,7 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import pl.ruby.lubiechowlabs.autobus.data.RoutePoint
 import pl.ruby.lubiechowlabs.autobus.data.StopData
 import pl.ruby.lubiechowlabs.autobus.data.LiveVehicle
 import pl.ruby.lubiechowlabs.autobus.data.destinationLabel
@@ -76,6 +77,7 @@ fun LineRouteMap(
     line: String,
     direction: String,
     modifier: Modifier = Modifier,
+    routePoints: List<RoutePoint> = emptyList(),
     vehicles: List<LiveVehicle> = emptyList(),
     onStopClick: ((StopData) -> Unit)? = null,
     onMapClick: (() -> Unit)? = null,
@@ -83,7 +85,7 @@ fun LineRouteMap(
     roundedCorners: Boolean = true,
 ) {
     TransitMap(
-        stops = stopsForRoute, onStopClick = onStopClick, modifier = modifier,
+        stops = stopsForRoute, routePoints = routePoints, onStopClick = onStopClick, modifier = modifier,
         showStopNames = true, line = line, direction = direction, vehicles = vehicles, userLocation = null,
         onMapClick = onMapClick, interactive = interactive, roundedCorners = roundedCorners,
     )
@@ -127,10 +129,12 @@ fun FullscreenLineRouteMap(
     direction: String,
     onBack: () -> Unit,
     onStopClick: (StopData) -> Unit,
+    routePoints: List<RoutePoint> = emptyList(),
 ) {
     Box(Modifier.fillMaxSize()) {
         LineRouteMap(
             stopsForRoute = stopsForRoute,
+            routePoints = routePoints,
             line = line,
             direction = direction,
             onStopClick = onStopClick,
@@ -209,7 +213,7 @@ fun VehicleLocationMap(
                     append(vehicle.sideNumber)
                 }
                 renderTag.marker.subDescription = vehicle.destination.ifBlank {
-                    "Pozycja z serwera MyBus"
+                    "Pozycja z serwera operatora"
                 }
                 renderTag.marker.icon = LiveVehicleDrawable(
                     context = mapView.context,
@@ -248,6 +252,7 @@ fun VehicleLocationMap(
 
 @Composable
 private fun TransitMap(
+    routePoints: List<RoutePoint> = emptyList(),
     stops: List<StopData>,
     onStopClick: ((StopData) -> Unit)?,
     modifier: Modifier,
@@ -311,7 +316,8 @@ private fun TransitMap(
                 view.overlays.clear()
                 if (line != null && stops.size > 1) {
                     view.overlays += Polyline().apply {
-                        setPoints(stops.map { GeoPoint(it.latitude, it.longitude) })
+                        setPoints(if (routePoints.size > 1) routePoints.map { GeoPoint(it.latitude, it.longitude) }
+                            else stops.map { GeoPoint(it.latitude, it.longitude) })
                         outlinePaint.color = routeColor
                         outlinePaint.strokeWidth = 10f
                     }
@@ -328,7 +334,7 @@ private fun TransitMap(
                     view.overlays += Marker(view).apply {
                         position = GeoPoint(vehicle.latitude, vehicle.longitude)
                         title = "Linia ${vehicle.line.ifBlank { "—" }} · pojazd ${vehicle.sideNumber}"
-                        subDescription = vehicle.destination.ifBlank { "Pozycja z serwera MyBus" }
+                        subDescription = vehicle.destination.ifBlank { "Pozycja z serwera operatora" }
                         icon = LiveVehicleDrawable(
                             context = view.context,
                             containerColor = liveVehicleContainerColor,

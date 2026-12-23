@@ -62,6 +62,14 @@ class UserInterfacePreferences(context: Context) {
         preferences.edit(commit = true) { putBoolean(USE_HTTPS, useHttps) }
     }
 
+    fun walbrzychApi(): WalbrzychApi = WalbrzychApi.entries.firstOrNull {
+        it.name == preferences.getString("walbrzych_api", null)
+    } ?: WalbrzychApi.AUTO
+
+    fun setWalbrzychApi(api: WalbrzychApi) {
+        preferences.edit(commit = true) { putString("walbrzych_api", api.name) }
+    }
+
     fun hideKanarAlert(): Boolean = preferences.getBoolean(HIDE_KANAR_ALERT, false)
 
     fun setHideKanarAlert(hide: Boolean) {

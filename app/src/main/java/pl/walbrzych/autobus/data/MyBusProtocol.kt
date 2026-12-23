@@ -107,7 +107,7 @@ object MyBusXmlParser {
             ?: throw IllegalArgumentException("$operation: nieprawidłowa wartość <int>.")
     }
 
-    private fun document(xml: ByteArray) = DocumentBuilderFactory.newInstance().apply {
+    internal fun document(xml: ByteArray) = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = false
         // Responses are data-only XML; disable external expansion before parsing server input.
         runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }

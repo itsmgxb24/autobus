@@ -16,7 +16,9 @@ import kotlinx.coroutines.launch
 import pl.ruby.lubiechowlabs.autobus.MainActivity
 import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.CitySelectionStore
-import pl.ruby.lubiechowlabs.autobus.data.cachedScheduleForCity
+import pl.ruby.lubiechowlabs.autobus.data.widgetSchedule
+import pl.ruby.lubiechowlabs.autobus.data.WalbrzychPortal
+import pl.ruby.lubiechowlabs.autobus.data.scheduledDirection
 import pl.ruby.lubiechowlabs.autobus.data.UserInterfacePreferences
 import pl.ruby.lubiechowlabs.autobus.data.TransitTime
 
@@ -72,18 +74,27 @@ class FavoriteDeparturesWidgetProvider : AppWidgetProvider() {
         if (favorites.isEmpty()) {
             return Content("Ulubione odjazdy", "Dodaj przystanki do ulubionych w autoBus", emptyList(), null)
         }
-        val snapshot = cachedScheduleForCity(context, city)
+        val snapshot = widgetSchedule(context, city, favorites)
             ?: return Content("Ulubione odjazdy", "Brak zapisanego rozkładu", emptyList(), null)
         val now = TransitTime.now()
         val rows = selectFavoriteWidgetDepartures(snapshot, favorites, now)
+        val portal = if (snapshot.portalRoutes.isNotEmpty()) WalbrzychPortal.instance(context.filesDir) else null
         return Content(
             title = "Ulubione odjazdy",
             subtitle = "${favorites.size} ${favoriteStopLabel(favorites.size)}",
             rows = rows.map { favorite ->
+                val planned = favorite.departure
+                val direction = portal?.recentBoard(favorite.stop.id)
+                    ?.scheduledDirection(planned.timetable.line, planned.scheduledAt)
+                    ?.takeIf { rows.count { other ->
+                        other.stop.id == favorite.stop.id && other.departure.timetable.line == planned.timetable.line &&
+                            other.departure.scheduledAt == planned.scheduledAt
+                    } == 1 }
                 Row(
                     line = favorite.departure.timetable.line,
                     stop = favorite.stop.name,
-                    direction = favorite.departure.timetable.direction,
+                    direction = direction ?: if (portal != null) "Plan · ${planned.timetable.direction}"
+                        else planned.timetable.direction,
                     time = widgetScheduledDepartureLabel(favorite.departure.scheduledAt, now),
                 )
             },

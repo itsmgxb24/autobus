@@ -1,13 +1,71 @@
-# Źródła danych
+# Źródła danych autoBus
 
-Źródłem runtime jest oficjalna usługa MyBus dla Wałbrzycha:
+## Wałbrzych
 
-- `http://rozklad.walbrzych.eu/myBusServices/SchedulesService.svc/`
+Domyślnie aplikacja korzysta z [portalu miejskiego](https://rozklad.walbrzych.eu/).
+W **Ustawienia → Opcje deweloperskie → API Wałbrzycha** można wybrać tryb automatyczny,
+wyłącznie portal lub wyłącznie MyBus. Wybór obowiązuje także widżety i powiadomienia.
+W trybie automatycznym błąd pobierania lub parsowania uruchamia próbę MyBus.
+Poprawna pusta tablica lub brak pojazdów to prawidłowy wynik.
+Portal zawsze używa HTTPS. Przełącznik HTTPS dotyczy połączeń MyBus.
 
-Szczegółowy, zweryfikowany kontrakt i sposób mapowania znajdują się w
-[`REVERSE_ENGINEERING.md`](REVERSE_ENGINEERING.md). Pełna baza jest pobierana tylko,
-gdy `CompareScheduleFile` wskazuje nową wersję, a następnie działa lokalnie offline.
+Żądania GET do `https://rozklad.walbrzych.eu/Home/` zwracają JSON lub XML, czasem z typem `text/html`.
 
-`app/src/main/assets/data/walbrzych_stops.json` jest zachowany wyłącznie jako mały
-fixture parsera/testów. Nie jest odczytywany przez aplikację podczas działania i nie
-ogranicza liczby prezentowanych przystanków.
+| Operacja | Parametry | Zastosowanie |
+| --- | --- | --- |
+| GetTimetableInformation | — | Aktualna wersja, data obowiązywania i flaga przyszłej wersji |
+| GetMapBusStopList | ttId | Współrzędne, przystanki, numery publiczne i linie |
+| GetRouteList | ttId | Powiązanie oznaczenia linii z routeId w tej wersji |
+| GetTracks | routeId, ttId | Główne warianty, kolejność przystanków i geometria odcinków |
+| GetBusStopTimeTable | busStopId, routeId, ttId | Minuty od północy, dni, kierunki i planowe tripId |
+| GetTripTimeTable | tripId, ttId | Kolejność i planowe czasy przystanków kursu |
+| GetTimetableReal | busStopId | Tablica XML. Pole t zawiera ETA lub godzinę, s to czas względny |
+| CNR_GetVehicles | r, d, nb | Bieżące pozycje i identyfikatory kursów |
+| CNR_GetVehicleTimeTable | n | Kierunek i pozostałe przystanki pojazdu |
+
+Dane GPS wymagają sesji portalu. Na ekranie mapy aplikacja uruchamia stronę operatora
+w WebView, pobiera odpowiedzi przez jej klienta AJAX i parsuje XML w Kotlinie.
+Zapytanie o pojedynczy pojazd zawiera linię i numer boczny. Aplikacja odróżnia kurs
+aktywny od następnego. Identyfikatory kursów planowych, kursów na żywo i zapytań
+MyBus należą do osobnych przestrzeni.
+
+Portal udostępnia godziny oddzielnie dla każdej pary przystanku i linii.
+Aplikacja pobiera katalog i przebiegi linii po zmianie wersji, a godziny przy otwarciu
+przystanku lub aktualizacji widżetu. Sprawdzone dane zapisuje w plikach GZIP
+w katalogu aplikacji, osobno dla każdej wersji. Opcja **Ustawienia → Rozkład jazdy →
+Pobierz wszystkie przystanki** uzupełnia bieżącą wersję do pracy offline.
+Po przerwaniu aplikacja ponownie wykorzystuje poprawnie zapisane przystanki.
+Katalog zachowuje punkty techniczne potrzebne do rysowania tras. W wersji 388
+wartość 0 w polu o indeksie 10 w GetMapBusStopList oznacza brak godzin dla całego
+przystanku. Dla starszych odpowiedzi bez tego pola aplikacja używa listy linii.
+Jeśli tylko niektóre linie mają puste tabele, po odczycie rozkładu aplikacja
+zapamiętuje te wykluczenia osobno dla danej wersji. Liczba przystanków linii
+pochodzi z wykazu i może się zmniejszyć po pobraniu godzin.
+
+Nazwy kierunków z GetTracks i GetBusStopTimeTable mogą się różnić. Wybór na mapie
+korzysta z identyfikatora wariantu danej linii. Gdy wariantu brakuje w GetTracks,
+aplikacja pobiera przebieg przykładowego kursu z GetTripTimeTable przy pierwszym
+otwarciu i zapisuje go do użytku offline. Pobranie wszystkich godzin nie obejmuje
+wszystkich takich przebiegów ani kafelków OpenStreetMap.
+
+Dla tego samego przystanku, linii i daty z godziną aplikacja może doprecyzować
+kierunek na podstawie jednoznacznego wpisu tablicy bez pojazdu. Nie utożsamia
+prognoz minutowych z godzinami planowymi. Widżet ulubionych korzysta z ostatniej
+tablicy przez maksymalnie minutę od jej pobrania. Jeśli dopasowanie jest niemożliwe,
+oznacza kierunek planowy. Nie odpytuje serwera o prognozę dla każdego przystanku.
+
+Portal podaje bieżący typ dnia. Dla dat bez potwierdzonego typu aplikacja przyjmuje
+RS w dni robocze, SO w soboty oraz NS w niedziele i polskie święta ustawowe.
+Specjalne zmiany organizacji ruchu mogą odbiegać od tych reguł. Zakładka
+„Rozkład jazdy” na przystanku udostępnia wszystkie typy dni przekazane przez portal.
+
+## MyBus i Szczecin
+
+Adresy operatorów MyBus są w `CityConfig.kt`. Protokół i historyczny przykład
+Wałbrzycha opisuje [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md).
+MyBus używa własnej bazy SQLite oraz XML. Gdy PingService zwraca błąd,
+MyBus nie może otworzyć sesji. Zapisany wcześniej rozkład nadal działa offline.
+
+Szczecin korzysta z GTFS i GTFS-Realtime ZDiTM. Adresy, import ZIP i odczyt
+protobuf są w `ZditmGtfs.kt`. Plik `app/src/main/assets/data/walbrzych_stops.json`
+pozostaje przykładem danych i nie ogranicza liczby przystanków w aplikacji.

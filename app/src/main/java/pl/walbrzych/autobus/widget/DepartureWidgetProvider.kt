@@ -18,7 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import pl.ruby.lubiechowlabs.autobus.MainActivity
 import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.CityCatalog
-import pl.ruby.lubiechowlabs.autobus.data.cachedScheduleForCity
+import pl.ruby.lubiechowlabs.autobus.data.widgetSchedule
 import pl.ruby.lubiechowlabs.autobus.data.TransitRepository
 import pl.ruby.lubiechowlabs.autobus.data.TransitTime
 import pl.ruby.lubiechowlabs.autobus.data.nextScheduledDepartures
@@ -79,7 +79,7 @@ class DepartureWidgetProvider : AppWidgetProvider() {
             ?: return CompactContent("autoBus", "Wybierz linię", "Otwórz konfigurację widgetu", null)
         val city = CityCatalog.byId(configuration.cityId)
             ?: return CompactContent(line, "Miasto niedostępne", "z: otwórz autoBus", null)
-        val snapshot = cachedScheduleForCity(context, city)
+        val snapshot = widgetSchedule(context, city, setOf(configuration.stopId))
             ?: return CompactContent(line, "Brak zapisanego rozkładu", "z: otwórz autoBus", null)
         val stop = snapshot.stops.firstOrNull { it.id == configuration.stopId }
             ?: return CompactContent(line, "Przystanek niedostępny", "z: otwórz autoBus", null)
@@ -91,14 +91,14 @@ class DepartureWidgetProvider : AppWidgetProvider() {
                     ?.departures
                     ?.asSequence()
                     ?.firstOrNull { departure ->
-                        next != null && departure.line == line &&
+                        departure.line == line && (departure.boardTime != null || (next != null &&
                             departure.scheduledSeconds == next.scheduledAt.toLocalTime().toSecondOfDay() &&
-                            (departure.direction == next.timetable.direction || departure.direction.isBlank())
+                            (departure.direction == next.timetable.direction || departure.direction.isBlank())))
                     }
             }
         }
         val refreshAt = when {
-            liveDeparture?.etaMinutes != null -> Instant.now().plusSeconds(60)
+            liveDeparture?.etaMinutes != null || liveDeparture?.boardTime != null -> Instant.now().plusSeconds(60)
             next != null -> next.scheduledAt.atZone(TransitTime.zone).toInstant().plusSeconds(2)
             else -> Instant.now().plusSeconds(NO_DEPARTURE_RETRY_SECONDS)
         }

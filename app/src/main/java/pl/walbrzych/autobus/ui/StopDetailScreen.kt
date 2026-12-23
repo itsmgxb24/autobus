@@ -73,6 +73,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import pl.ruby.lubiechowlabs.autobus.data.scheduledDirection
 import pl.ruby.lubiechowlabs.autobus.data.DayType
 import pl.ruby.lubiechowlabs.autobus.data.RealTimeDepartures
 import pl.ruby.lubiechowlabs.autobus.data.ScheduleSnapshot
@@ -111,6 +112,7 @@ fun StopDetailScreen(
     stop: StopData,
     onBack: () -> Unit,
     onLineClick: (String) -> Unit,
+    onVariantClick: (TimetableData) -> Unit = { onLineClick(it.line) },
     cityId: Int? = null,
     markTrackableDepartures: Boolean = false,
     markInvalidMidnightDepartures: Boolean = false,
@@ -122,7 +124,25 @@ fun StopDetailScreen(
     onVehicleMap: (pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture) -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val lines = remember(stop) { stop.timetables.map { it.line }.distinct().sorted() }
+    val portal = snapshot != null && snapshot.portalRoutes.isNotEmpty() && repository != null
+    var reload by remember(stop.id) { mutableIntStateOf(0) }
+    var details by remember(stop.id, repository, snapshot) { mutableStateOf<ScheduleSnapshot?>(null) }
+    var scheduleError by remember(stop.id, repository, snapshot) { mutableStateOf<String?>(null) }
+    LaunchedEffect(stop.id, repository, snapshot, reload) {
+        if (portal) {
+            scheduleError = null
+            try {
+                details = repository.scheduleForStops(snapshot, setOf(stop.id))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                scheduleError = failure.passengerMessage("Nie można pobrać rozkładu.", "Brak sieci. Rozkład tego przystanku nie został jeszcze zapisany.")
+            }
+        }
+    }
+    val localStop = details?.stops?.firstOrNull { it.id == stop.id } ?: stop
+    val lines = remember(localStop) { localStop.timetables.map { it.line }.distinct().sorted() }
+    val localSchedule = details ?: snapshot
     Column(Modifier.fillMaxSize()) {
         CenterAlignedTopAppBar(
             title = { Text("Przystanek", style = MaterialTheme.typography.titleMedium) },
@@ -170,10 +190,19 @@ fun StopDetailScreen(
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Odjazdy") })
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Rozkład jazdy") })
         }
+        if (portal && details == null) {
+            val error = scheduleError
+            if (error == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(error, modifier = Modifier.weight(1f), maxLines = 3, style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.TextButton(onClick = { reload++ }) { Text("Ponów") }
+            }
+        }
         if (selectedTab == 0) {
             DeparturesTab(
-                stop = stop,
-                snapshot = snapshot,
+                stop = localStop,
+                snapshot = localSchedule,
+                showLocal = !portal || details != null,
                 repository = repository,
                 onLineClick = onLineClick,
                 cityId = cityId,
@@ -183,12 +212,16 @@ fun StopDetailScreen(
                 onVehicleMap = onVehicleMap,
             )
         }
-        else TimetableTab(stop, snapshot, onLineClick)
+        else if (!portal || details != null) {
+            if (localStop.timetables.isEmpty()) Text("Brak rozkładu dla przystanku.", Modifier.padding(16.dp))
+            else TimetableTab(localStop, localSchedule, onVariantClick)
+        }
     }
 }
 
 @Composable
 private fun DeparturesTab(
+    showLocal: Boolean,
     stop: StopData,
     snapshot: ScheduleSnapshot?,
     repository: TransitRepository?,
@@ -238,13 +271,25 @@ private fun DeparturesTab(
         while (true) {
             realtime = repository.realTimeDepartures(stop.id).fold(
                 onSuccess = { RealtimeState.Available(it) },
-                onFailure = { RealtimeState.Unavailable(it.message ?: "Brak połączenia z serwerem MyBus.") },
+                onFailure = { RealtimeState.Unavailable(it.passengerMessage("Nie można pobrać bieżących odjazdów.")) },
             )
             delay(20_000)
         }
     }
-    val departures = remember(stop, snapshot, now.toLocalDate(), now.hour, now.minute) {
-        nextDepartures(stop, snapshot, now)
+    val board = (realtime as? RealtimeState.Available)?.data
+    val boardDay = board?.serviceDayCode
+    val departures = remember(stop, snapshot, board, now.toLocalDate(), now.hour, now.minute) {
+        val current = if (snapshot != null && snapshot.portalRoutes.isNotEmpty() && boardDay != null) {
+            snapshot.copy(calendar = snapshot.calendar + (now.toLocalDate() to boardDay))
+        } else snapshot
+        val planned = nextDepartures(stop, current, now)
+        if (board == null || current == null || current.portalRoutes.isEmpty()) planned else planned.map { departure ->
+            val table = departure.timetable
+            val direction = board.scheduledDirection(table.line, departure.dateTime)
+            if (direction == null || planned.count { it.timetable.line == table.line && it.dateTime == departure.dateTime } != 1) {
+                departure
+            } else departure.copy(timetable = table.copy(direction = direction))
+        }
     }
     LazyColumn(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
@@ -265,7 +310,7 @@ private fun DeparturesTab(
                     markInvalidMidnightDepartures || !departure.hasInvalidScheduledTime
                 }
                 if (visibleDepartures.isEmpty()) item { Text("Brak bieżących odjazdów.") }
-                else items(visibleDepartures, key = { it.departureId }) { departure ->
+                else items(visibleDepartures) { departure ->
                     val invalidScheduledTime = departure.hasInvalidScheduledTime
                     val update = cityId?.let {
                         realtimeTrackingUpdate(it, stop, departure, now)
@@ -330,6 +375,11 @@ private fun DeparturesTab(
                     }
                 }
             }
+        }
+        if (!showLocal) return@LazyColumn
+        if (snapshot != null && snapshot.portalRoutes.isNotEmpty()) item {
+            Text("Dla dat bez kalendarza operatora przyjęto zwykły tydzień i święta ustawowe. Kursy specjalne mogą się różnić.",
+                style = MaterialTheme.typography.bodySmall)
         }
         item { Text("Rozkład zapisany lokalnie", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
         if (departures.isEmpty()) item { Text("Brak dalszych kursów w zapisanym kalendarzu.") }
@@ -464,6 +514,7 @@ private fun scheduledTrackingUpdate(
 )
 
 internal fun pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture.scheduledInstantOrNull(now: LocalDateTime): Instant? {
+    boardTime?.let { return it.atZone(TransitTime.zone).toInstant() }
     val time = scheduledTimeOrNull() ?: return null
     // GetTimeTableReal has no date. Choose the occurrence closest to the server's
     // current day; blindly moving every earlier clock time to tomorrow incorrectly
@@ -476,13 +527,13 @@ internal fun pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture.scheduledInsta
 
 private fun DepartureOpenTarget?.matches(update: DepartureLiveUpdate): Boolean =
     this != null && cityId == update.cityId && stopId == update.stopId && line == update.line &&
-        scheduledAtMillis == update.scheduledAtMillis
+        (scheduledAtMillis == update.scheduledAtMillis || (tripId != null && tripId == update.tripId))
 
 private fun String.toServerTimeOrNull(): LocalTime? =
     runCatching { LocalTime.parse(trim()) }.getOrNull()
 
 @Composable
-private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onLineClick: (String) -> Unit) {
+private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onVariantClick: (TimetableData) -> Unit) {
     val lines = remember(stop) { stop.timetables.map { it.line }.distinct().sorted() }
     var selectedLine by rememberSaveable(stop.id) { mutableStateOf(lines.firstOrNull().orEmpty()) }
     val directions = remember(stop, selectedLine) {
@@ -491,14 +542,14 @@ private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onLineClic
     var selectedDirection by rememberSaveable(stop.id, selectedLine) { mutableStateOf(directions.firstOrNull().orEmpty()) }
     val variants = remember(stop, selectedLine, selectedDirection) {
         stop.timetables.filter { it.line == selectedLine && it.direction == selectedDirection }
-            .distinctBy { it.timetableVariantKey() }
+            .distinctBy { it.variantKey() }
     }
     var selectedVariantKey by rememberSaveable(stop.id, selectedLine, selectedDirection) {
-        mutableStateOf(variants.firstOrNull()?.timetableVariantKey().orEmpty())
+        mutableStateOf(variants.firstOrNull()?.variantKey().orEmpty())
     }
     val availableDays = remember(stop, selectedLine, selectedDirection, selectedVariantKey, snapshot) {
         val codes = stop.timetables.filter {
-            it.line == selectedLine && it.direction == selectedDirection && it.timetableVariantKey() == selectedVariantKey
+            it.line == selectedLine && it.direction == selectedDirection && it.variantKey() == selectedVariantKey
         }
             .map { it.serviceDayCode }.distinct()
         snapshot?.serviceDays?.filter { it.code in codes } ?: codes.mapIndexed { index, code ->
@@ -510,7 +561,7 @@ private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onLineClic
     }
     val table = stop.timetables.firstOrNull {
         it.line == selectedLine && it.direction == selectedDirection &&
-            it.timetableVariantKey() == selectedVariantKey && it.serviceDayCode == selectedDayCode
+            it.variantKey() == selectedVariantKey && it.serviceDayCode == selectedDayCode
     }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -553,8 +604,8 @@ private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onLineClic
                     Text("Wariant", style = MaterialTheme.typography.labelLarge)
                     variants.forEach { variant ->
                         FilterChip(
-                            selected = variant.timetableVariantKey() == selectedVariantKey,
-                            onClick = { selectedVariantKey = variant.timetableVariantKey() },
+                            selected = variant.variantKey() == selectedVariantKey,
+                            onClick = { selectedVariantKey = variant.variantKey() },
                             label = {
                                 Text(
                                     variant.variant.takeIf(String::isNotBlank)?.let { "Wariant $it" }
@@ -567,7 +618,7 @@ private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onLineClic
                 }
             }
             item {
-                Button(onClick = { onLineClick(selectedLine) }, modifier = Modifier.fillMaxWidth()) { Text("Pokaż wariant linii") }
+                Button(enabled = table != null, onClick = { table?.let(onVariantClick) }, modifier = Modifier.fillMaxWidth()) { Text("Pokaż wariant linii") }
             }
             item { Text("Godziny odjazdów — pobrana baza", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
             if (table == null) item { Text("Dla tego wyboru nie zapisano rozkładu.") }
@@ -623,7 +674,7 @@ private fun dayTypeFor(date: LocalDate): DayType = when {
     else -> DayType.WORKING
 }
 
-private fun TimetableData.timetableVariantKey(): String = "$variant|$directionCode|$direction"
+
 
 internal val previewStop = StopData(
     id = "preview",
