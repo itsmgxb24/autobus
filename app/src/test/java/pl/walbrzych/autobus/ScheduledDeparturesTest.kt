@@ -59,4 +59,10 @@ class ScheduledDeparturesTest {
         assertEquals(monday.plusDays(1), departure.scheduledAt.toLocalDate())
         assertEquals("08:07", departure.scheduledAt.toLocalTime().toString())
     }
+
+    @Test fun matchingWindowIncludesBothBoundsButNoLaterTrips() {
+        val result = nextScheduledDepartures(snapshot, stop, from = monday.atTime(8, 5),
+            through = monday.atTime(8, 10), limit = Int.MAX_VALUE)
+        assertEquals(listOf("EX", "4"), result.map { it.timetable.line })
+    }
 }

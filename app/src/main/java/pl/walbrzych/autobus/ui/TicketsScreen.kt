@@ -2,7 +2,8 @@
 
 package pl.ruby.lubiechowlabs.autobus.ui
 
-import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.set
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -520,10 +521,10 @@ private fun TicketQrCode(payload: String, size: androidx.compose.ui.unit.Dp) {
 }
 
 private fun qrCodeImage(payload: String) = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 512, 512).let { matrix ->
-    Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888).apply {
+    createBitmap(matrix.width, matrix.height).apply {
         repeat(matrix.width) { x ->
             repeat(matrix.height) { y ->
-                setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                this[x, y] = if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
             }
         }
     }.asImageBitmap()

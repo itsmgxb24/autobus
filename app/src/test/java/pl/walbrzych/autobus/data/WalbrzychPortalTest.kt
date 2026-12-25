@@ -187,4 +187,14 @@ class WalbrzychPortalTest {
             assertEquals(1, server.requestCount)
         }
     }
+
+    @Test fun cleanupKeepsCurrentPreviousAndUnrelatedFiles() {
+        val dir = folder.newFolder()
+        val names = listOf("386/1.gz", "trips/386/4.gz", "day-386.gz", "empty-lines-386.gz",
+            "387/1.gz", "trips/388/5.gz", "day-388.gz", "empty-lines-387.gz", "index.gz", "notes/1.gz")
+        val files = names.map { dir.resolve(it).apply { requireNotNull(parentFile).mkdirs(); writeText("data") } }
+        prunePortalCache(dir, setOf(387, 388))
+        assertTrue(files.take(4).none { it.exists() })
+        assertTrue(files.drop(4).all { it.isFile })
+    }
 }

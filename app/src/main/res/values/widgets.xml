@@ -1,0 +1,5 @@
+<resources>
+    <style name="WidgetRoot" />
+    <string name="widget_no_departures">Brak kolejnych kursów</string>
+    <string name="widget_add_favorite">Dodaj ulubiony przystanek</string>
+</resources>

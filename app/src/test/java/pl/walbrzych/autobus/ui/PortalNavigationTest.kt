@@ -6,6 +6,9 @@ import java.net.UnknownHostException
 import org.junit.Assert.*
 import org.junit.Test
 import pl.ruby.lubiechowlabs.autobus.data.DayType
+import pl.ruby.lubiechowlabs.autobus.data.StopData
+import pl.ruby.lubiechowlabs.autobus.data.ScheduleSnapshot
+import pl.ruby.lubiechowlabs.autobus.data.ScheduleVersion
 import pl.ruby.lubiechowlabs.autobus.data.TimetableData
 
 class PortalNavigationTest {
@@ -31,5 +34,20 @@ class PortalNavigationTest {
         assertTrue(IOException("HTTP", dns).passengerMessage("Błąd").startsWith("Brak połączenia"))
         assertTrue(SocketTimeoutException().passengerMessage("Błąd").contains("na czas"))
         assertEquals("Błąd", IllegalArgumentException("Unexpected token").passengerMessage("Błąd"))
+    }
+
+    @Test fun fallbackUsesItsOwnStopListEvenForFullscreenVariants() = kotlinx.coroutines.runBlocking {
+        val stop = StopData("106", "A", 50.7, 16.3, listOf(first))
+        val snapshot = ScheduleSnapshot(
+            listOf(stop, stop.copy(id = "107", timetables = listOf(expected))), emptyList(), emptyMap(),
+            ScheduleVersion(1, "", 1), java.time.Instant.EPOCH,
+        )
+        val resolved = resolveVariant(snapshot, stop.id, "2", expected.variantKey()) { error("portal") }
+        assertSame(expected, resolved.table)
+        assertSame(snapshot, resolved.fallback)
+        val portal = snapshot.copy(portalRoutes = mapOf("2" to 12))
+        val minor = resolveVariant(portal, stop.id, "2", first.variantKey()) { it.copy(routeStopIds = listOf("106")) }
+        assertNull(minor.fallback)
+        assertEquals(listOf("106"), minor.table.routeStopIds)
     }
 }

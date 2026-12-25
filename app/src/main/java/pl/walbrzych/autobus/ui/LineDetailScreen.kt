@@ -52,6 +52,7 @@ fun LineDetailScreen(
     stop: StopData,
     line: String,
     allStops: List<StopData>,
+    portal: Boolean,
     initialVariant: TimetableData?,
     onBack: () -> Unit,
     repository: TransitRepository,
@@ -70,8 +71,8 @@ fun LineDetailScreen(
         val byId = allStops.associateBy { it.id }
         selectedVariant?.routeStopIds?.mapNotNull(byId::get).orEmpty()
     }
-    val scope = rememberCoroutineScope()
-    var vehicleState by remember(selectedVariant?.variantKey()) { mutableStateOf<VehicleState>(VehicleState.Idle) }
+    val scope = androidx.compose.runtime.key(selectedKey, repository, variants) { rememberCoroutineScope() }
+    var vehicleState by remember(selectedVariant?.variantKey(), repository, variants) { mutableStateOf<VehicleState>(VehicleState.Idle) }
 
     fun requestVehicles() {
         val variant = selectedVariant ?: return
@@ -81,7 +82,7 @@ fun LineDetailScreen(
         }
         vehicleState = VehicleState.Loading
         scope.launch {
-            vehicleState = repository.vehicles(line, variant.directionCode)
+            vehicleState = repository.vehicles(variant, variants, portal)
                 .fold(
                     onSuccess = { VehicleState.Loaded(it) },
                     onFailure = { VehicleState.Unavailable(it.passengerMessage("Nie udało się pobrać pozycji pojazdów.")) },
@@ -189,7 +190,7 @@ private fun VehicleSection(state: VehicleState, directionCode: String, onRequest
                 VehicleState.Idle -> Text("Pozycje nie są pobierane automatycznie. Sprawdź je tylko wtedy, gdy są potrzebne.")
                 VehicleState.Loading -> Text("Pobieranie pozycji pojazdów…")
                 is VehicleState.Loaded -> Text(
-                    if (state.vehicles.isEmpty()) "Serwer nie udostępnił teraz pozycji pojazdu dla tego wariantu."
+                    if (state.vehicles.isEmpty()) "Brak potwierdzonych pozycji dla tego wariantu."
                     else "Serwer udostępnił ${state.vehicles.size} rzeczywistych pozycji; pokazano je na mapie.",
                 )
                 is VehicleState.Unavailable -> Text("Pozycja pojazdu niedostępna: ${state.reason}")

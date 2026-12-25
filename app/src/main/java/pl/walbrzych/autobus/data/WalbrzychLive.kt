@@ -55,7 +55,7 @@ internal object WalbrzychLive {
             }
         }
         return RealTimeDepartures(server.toString(), stop.value("ds").ifBlank { null }, rows,
-            days.first().value("type").takeIf { it.isNotBlank() })
+            days.first().value("type").takeIf { it.isNotBlank() }, fromPortal = true)
     }
 
     fun vehicles(xml: ByteArray, line: String, direction: String, number: Int?): List<LiveVehicle> =

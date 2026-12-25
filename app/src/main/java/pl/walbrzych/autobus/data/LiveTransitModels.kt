@@ -134,6 +134,7 @@ data class RealTimeDepartures(
     val notice: String?,
     val departures: List<RealTimeDeparture>,
     val serviceDayCode: String? = null,
+    val fromPortal: Boolean = false,
 )
 
 /** Response of GetDepartureInfo; it is available only with a planner-provided nUqTripId. */

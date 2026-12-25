@@ -17,7 +17,7 @@ class VehicleMapTargetTest {
         val now = LocalDateTime.parse("2026-12-23T13:57")
         val (clock, minutes) = WalbrzychLive.departures(xml.toByteArray(), "106", now).departures
         assertEquals("Odjazd: 14:35", clock.stopDetailDepartureLabel(now.toLocalTime()))
-        assertEquals(VehicleMapTarget(412, 3044, "106", "EX"), clock.vehicleMapTarget("106"))
+        assertEquals(VehicleMapTarget(412, 3044, "106", "EX", portal = true), clock.vehicleMapTarget("106"))
         assertEquals("Odjazd za 5 min", minutes.stopDetailDepartureLabel(now.toLocalTime()))
         assertNull(minutes.vehicleMapTarget("106"))
     }

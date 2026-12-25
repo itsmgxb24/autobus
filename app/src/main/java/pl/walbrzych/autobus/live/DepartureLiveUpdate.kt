@@ -26,6 +26,7 @@ import pl.ruby.lubiechowlabs.autobus.MainActivity
 import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.CityCatalog
 import pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture
+import pl.ruby.lubiechowlabs.autobus.data.RealTimeDepartures
 import pl.ruby.lubiechowlabs.autobus.data.TransitRepository
 import pl.ruby.lubiechowlabs.autobus.data.TransitTime
 
@@ -39,6 +40,10 @@ data class DepartureLiveUpdate(
     val scheduledAtMillis: Long,
     val scheduledSeconds: Int,
     val tripId: Int? = null,
+    // Legacy notifications did not store their source.
+    val portal: Boolean? = null,
+    val isolatedSchedule: Boolean = false,
+    val lastPredictionMillis: Long? = null,
 )
 
 /**
@@ -53,17 +58,17 @@ object DepartureLiveUpdateManager {
     const val EXTRA_CITY_ID = "pl.ruby.lubiechowlabs.autobus.live.CITY_ID"
     const val EXTRA_STOP_ID = "pl.ruby.lubiechowlabs.autobus.live.STOP_ID"
     const val EXTRA_LINE = "pl.ruby.lubiechowlabs.autobus.live.LINE"
+    const val EXTRA_PORTAL = "pl.ruby.lubiechowlabs.autobus.live.PORTAL"
     const val EXTRA_TRIP_ID = "pl.ruby.lubiechowlabs.autobus.live.TRIP_ID"
     const val EXTRA_SCHEDULED_AT = "pl.ruby.lubiechowlabs.autobus.live.SCHEDULED_AT"
 
     private const val CHANNEL_ID = "tracked_departure_live_update"
     internal const val NOTIFICATION_ID = 4016
     private const val ALARM_REQUEST_CODE = 4017
-    private const val NO_LIVE_DATA_GRACE_MINUTES = 1L
     private const val REFRESH_SECONDS = 60L
     private val providerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun start(context: Context, update: DepartureLiveUpdate) {
+    @Synchronized fun start(context: Context, update: DepartureLiveUpdate) {
         LiveUpdateStore(context).save(update)
         try {
             DepartureLiveUpdateService.start(context.applicationContext)
@@ -91,7 +96,7 @@ object DepartureLiveUpdateManager {
         }
     }
 
-    fun cancel(context: Context) {
+    @Synchronized fun cancel(context: Context) {
         LiveUpdateStore(context).clear()
         scheduler.cancel(context)
         context.stopService(Intent(context, DepartureLiveUpdateService::class.java))
@@ -117,31 +122,48 @@ object DepartureLiveUpdateManager {
     internal suspend fun refreshForForegroundService(context: Context): Boolean =
         refreshNow(context, scheduleFallback = false)
 
-    @SuppressLint("MissingPermission") // Guarded by canPostNotifications immediately below.
     private suspend fun refreshNow(context: Context, scheduleFallback: Boolean = true): Boolean {
-        val update = LiveUpdateStore(context).read() ?: run {
-            cancel(context)
-            return false
+        val update = synchronized(this) {
+            val active = LiveUpdateStore(context).read()
+            if (active == null || !canPostNotifications(context)) {
+                cancel(context)
+                return false
+            }
+            active
         }
-        if (!canPostNotifications(context)) {
-            cancel(context)
-            return false
-        }
-        val now = Instant.now()
-        val scheduledAt = Instant.ofEpochMilli(update.scheduledAtMillis)
         val realtime = CityCatalog.byId(update.cityId)?.let { city ->
             withTimeoutOrNull(8_000) {
-                TransitRepository(context, city).realTimeDepartures(update.stopId).getOrNull()?.departures
+                TransitRepository(context, city).realTimeDepartures(update.stopId).getOrNull()
             }
         }
-        val matchingDeparture = realtime?.firstOrNull { candidate -> candidate.matches(update) }
-        if (shouldEndTracking(now, scheduledAt, serverResponded = realtime != null, realtime = matchingDeparture)) {
+        return publish(context, update, realtime, scheduleFallback)
+    }
+
+    // A refresh that was in flight when the user switched or cancelled must not overwrite the new choice.
+    @Synchronized
+    @SuppressLint("MissingPermission") // Permission is checked before fetching the board.
+    private fun publish(
+        context: Context,
+        update: DepartureLiveUpdate,
+        board: RealTimeDepartures?,
+        scheduleFallback: Boolean,
+    ): Boolean {
+        val store = LiveUpdateStore(context)
+        val active = store.read()
+        if (active != update) return active != null
+        val now = Instant.now()
+        val rows = board?.takeIf { update.portal == null || it.fromPortal == update.portal }?.departures
+        val matchingDeparture = rows?.let { update.matchingDeparture(it) }
+        val current = update.withPrediction(matchingDeparture)
+        val scheduledAt = Instant.ofEpochMilli(current.lastPredictionMillis ?: current.scheduledAtMillis)
+        if (shouldEndTracking(now, scheduledAt, serverResponded = rows != null, realtime = matchingDeparture)) {
             cancel(context)
             return false
         }
         createChannel(context)
-        val presentation = liveUpdatePresentation(update, scheduledAt, matchingDeparture)
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, buildNotification(context, update, presentation))
+        if (current != update) store.save(current)
+        val presentation = liveUpdatePresentation(current, scheduledAt, matchingDeparture)
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, buildNotification(context, current, presentation))
         if (scheduleFallback) scheduler.schedule(context, now.plusSeconds(REFRESH_SECONDS))
         return true
     }
@@ -161,6 +183,7 @@ object DepartureLiveUpdateManager {
                 .putExtra(EXTRA_STOP_ID, update.stopId)
                 .putExtra(EXTRA_LINE, update.line)
                 .putExtra(EXTRA_TRIP_ID, update.tripId ?: 0)
+                .apply { update.portal?.let { putExtra(EXTRA_PORTAL, it) } }
                 .putExtra(EXTRA_SCHEDULED_AT, update.scheduledAtMillis),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -249,7 +272,7 @@ internal fun liveUpdatePresentation(
     scheduledAt: Instant,
     realtime: RealTimeDeparture?,
 ): LiveUpdatePresentation {
-    val time = scheduledAt.atZone(TransitTime.zone).format(DateTimeFormatter.ofPattern("HH:mm"))
+    val time = (realtime?.prediction() ?: scheduledAt).atZone(TransitTime.zone).format(DateTimeFormatter.ofPattern("HH:mm"))
     val eta = realtime?.etaMinutes
     return when {
         realtime?.hasSubMinuteEta == true -> LiveUpdatePresentation(
@@ -262,6 +285,10 @@ internal fun liveUpdatePresentation(
         eta == 0 -> LiveUpdatePresentation(
             statusChip = "${update.line} • teraz",
             detail = "Przyjazd teraz",
+        )
+        realtime?.boardTime != null || update.lastPredictionMillis != null -> LiveUpdatePresentation(
+            statusChip = "${update.line} • $time",
+            detail = if (realtime == null) "Ostatnia prognoza: $time" else "Odjazd według tablicy: $time",
         )
         else -> LiveUpdatePresentation(
             statusChip = "${update.line} • $time",
@@ -276,17 +303,54 @@ internal fun shouldEndTracking(
     serverResponded: Boolean,
     realtime: RealTimeDeparture?,
 ): Boolean {
-    // Keep the user-selected notification through a network outage. A course can
-    // be delayed much longer than ten minutes, so end only after the server
-    // actually responds without an ETA for that course.
+    // A successful board refresh is required to expire a course. Portal clock
+    // updates move the deadline even when no minute-based ETA is available.
     if (!serverResponded || realtime?.hasSubMinuteEta == true) return false
-    return now.isAfter(scheduledAt.plusSeconds(60)) && (realtime == null || realtime.etaMinutes == null || realtime.etaMinutes <= 0)
+    val expected = realtime?.prediction() ?: scheduledAt
+    return now.isAfter(expected.plusSeconds(60)) && (realtime == null || realtime.etaMinutes == null || realtime.etaMinutes <= 0)
 }
 
-private fun RealTimeDeparture.matches(update: DepartureLiveUpdate): Boolean =
-    (update.tripId != null && tripId == update.tripId && line == update.line) ||
-        (line == update.line && scheduledSeconds == update.scheduledSeconds &&
-            (update.direction.isBlank() || direction == update.direction))
+private fun RealTimeDeparture.prediction(): Instant? = boardTime?.atZone(TransitTime.zone)?.toInstant()
+
+internal fun DepartureLiveUpdate.withPrediction(row: RealTimeDeparture?): DepartureLiveUpdate {
+    if (row == null) return this
+    return copy(
+        tripId = row.tripId.takeIf { it > 0 } ?: tripId,
+        portal = row.boardTime != null,
+        lastPredictionMillis = row.prediction()?.toEpochMilli() ?: lastPredictionMillis,
+    )
+}
+
+// A portal ETA is a prediction, not a timetable key. Only bind an isolated departure
+// to one nearby candidate. Once bound, never reassign it by clock or direction.
+internal const val MATCH_WINDOW_MINUTES = 5L
+
+internal fun DepartureLiveUpdate.matchingDeparture(rows: List<RealTimeDeparture>): RealTimeDeparture? {
+    val scheduled = Instant.ofEpochMilli(scheduledAtMillis)
+    val candidates = rows.filter { row ->
+        row.line == line && (portal == null || portal == (row.boardTime != null))
+    }
+    if (tripId != null && tripId > 0) {
+        return candidates.singleOrNull { row ->
+            row.tripId == tripId && row.prediction()?.let {
+                // Course numbers may repeat on another service day.
+                kotlin.math.abs(it.toEpochMilli() - (lastPredictionMillis ?: scheduledAtMillis)) < 12 * 3600_000L
+            } != false
+        }
+    }
+    val sameDirection = candidates.filter { direction.isBlank() || direction.equals(it.direction, ignoreCase = true) }
+    val exact = sameDirection.filter { row ->
+        if (row.boardTime == null) row.scheduledSeconds == scheduledSeconds
+        else !row.hasSubMinuteEta && row.etaMinutes == null && row.prediction() == scheduled
+    }
+    if (exact.isNotEmpty()) return exact.singleOrNull()
+    if (!isolatedSchedule || direction.isBlank()) return null
+    return sameDirection.singleOrNull { row ->
+        val prediction = row.prediction() ?: return@singleOrNull false
+        row.tripId > 0 && (row.hasSubMinuteEta || row.etaMinutes != null) &&
+            kotlin.math.abs(prediction.toEpochMilli() - scheduledAtMillis) <= MATCH_WINDOW_MINUTES * 60_000
+    }
+}
 
 private class LiveUpdateStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("departure_live_update", Context.MODE_PRIVATE)
@@ -300,6 +364,9 @@ private class LiveUpdateStore(context: Context) {
             putString("direction", update.direction)
             putLong("scheduled_at", update.scheduledAtMillis)
             putInt("scheduled_seconds", update.scheduledSeconds)
+            update.portal?.let { putBoolean("portal", it) } ?: remove("portal")
+            putBoolean("isolated", update.isolatedSchedule)
+            update.lastPredictionMillis?.let { putLong("prediction", it) } ?: remove("prediction")
             update.tripId?.let { putInt("trip_id", it) } ?: remove("trip_id")
         }
     }
@@ -322,6 +389,9 @@ private class LiveUpdateStore(context: Context) {
             direction = direction,
             scheduledAtMillis = scheduledAt,
             scheduledSeconds = preferences.getInt("scheduled_seconds", 0),
+            portal = preferences.takeIf { it.contains("portal") }?.getBoolean("portal", false),
+            isolatedSchedule = preferences.getBoolean("isolated", false),
+            lastPredictionMillis = preferences.getLong("prediction", 0).takeIf { it > 0 },
             tripId = preferences.takeIf { it.contains("trip_id") }?.getInt("trip_id", 0),
         )
     }

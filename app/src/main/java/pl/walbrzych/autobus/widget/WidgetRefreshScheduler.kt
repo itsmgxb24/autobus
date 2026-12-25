@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import java.time.Instant
 
 /** A small shared, permission-free scheduler for widgets driven by a timetable. */
@@ -20,11 +19,7 @@ internal class WidgetRefreshScheduler(
         refreshAt ?: return
         val triggerAt = refreshAt.toEpochMilli().coerceAtLeast(System.currentTimeMillis() + MIN_DELAY_MILLIS)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            } else {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            }
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
         } catch (_: SecurityException) {
             // Exact alarms are not required; this fallback remains correct and the
             // launcher can also request an ordinary widget update.

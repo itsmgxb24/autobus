@@ -62,10 +62,11 @@ data class VehicleMapTarget(
     val departureId: Int,
     val departureStopId: String,
     val line: String,
+    val portal: Boolean = false,
 )
 
 internal fun RealTimeDeparture.vehicleMapTarget(stopId: String): VehicleMapTarget? =
-    vehicleNumber?.takeIf { it > 0 }?.let { VehicleMapTarget(it, departureId, stopId, line) }
+    vehicleNumber?.takeIf { it > 0 }?.let { VehicleMapTarget(it, departureId, stopId, line, boardTime != null) }
 
 private sealed interface VehiclePositionState {
     data object Loading : VehiclePositionState
@@ -101,7 +102,7 @@ fun VehicleMapScreen(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 refreshing = true
-                state = repository.vehiclesBySideNumber(target.sideNumber, target.line).fold(
+                state = repository.vehiclesBySideNumber(target.sideNumber, target.line, target.portal).fold(
                     onSuccess = { vehicles -> vehicleMapContent(target, snapshot, repository, vehicles) },
                     onFailure = { error ->
                         VehiclePositionState.Unavailable(
@@ -189,6 +190,7 @@ private suspend fun vehicleMapContent(
         vehicles = vehicles,
         sideNumber = target.sideNumber,
         departureId = target.departureId,
+        line = target.line,
     ) ?: return VehiclePositionState.Unavailable("Pozycja pojazdu jest obecnie niedostępna.")
     val next = vehicle.upcomingStops.firstOrNull()
     if (next != null) {
@@ -204,15 +206,10 @@ private suspend fun vehicleMapContent(
         ?: snapshot.stops.firstOrNull { it.id == target.departureStopId }
     val etaLabel = nextStop?.let { stop ->
         repository.realTimeDepartures(stop.id).getOrNull()?.let { realtime ->
-            val matchingDeparture = realtime.departures
-                .firstOrNull { departure ->
-                    departure.vehicleNumber == target.sideNumber && departure.line == target.line &&
-                        (vehicle.directionCode.isBlank() || departure.directionCode.isNullOrBlank() ||
-                            departure.directionCode == vehicle.directionCode)
-                }
-                ?: realtime.departures.firstOrNull { departure ->
-                    departure.vehicleNumber == target.sideNumber && departure.line == target.line
-                }
+            val matchingDeparture = realtime.departures.singleOrNull { departure ->
+                realtime.fromPortal == target.portal && departure.vehicleNumber == target.sideNumber &&
+                    departure.line == target.line && departure.departureId == target.departureId
+            }
             matchingDeparture?.mapEtaLabel(realtime.serverTime, vehicle)
         }
     }

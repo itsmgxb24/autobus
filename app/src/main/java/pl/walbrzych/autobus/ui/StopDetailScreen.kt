@@ -91,6 +91,9 @@ import pl.ruby.lubiechowlabs.autobus.data.localTimes
 import pl.ruby.lubiechowlabs.autobus.data.nextScheduledDepartures
 import pl.ruby.lubiechowlabs.autobus.live.DepartureLiveUpdate
 import pl.ruby.lubiechowlabs.autobus.live.DepartureLiveUpdateManager
+import pl.ruby.lubiechowlabs.autobus.live.MATCH_WINDOW_MINUTES
+import pl.ruby.lubiechowlabs.autobus.live.matchingDeparture
+import pl.ruby.lubiechowlabs.autobus.live.withPrediction
 import pl.ruby.lubiechowlabs.autobus.ui.theme.AutoBusTheme
 import androidx.core.content.ContextCompat
 import java.time.DayOfWeek
@@ -105,11 +108,10 @@ private data class UpcomingDeparture(
     val timetable: TimetableData,
     val dateTime: LocalDateTime,
     val nextDay: Boolean,
+    val isolated: Boolean = false,
 )
 
 private data class BoardPositions(val fromPortal: Boolean, val vehicles: List<LiveVehicle>)
-
-private fun RealTimeDepartures.fromPortal(): Boolean = departures.firstOrNull()?.boardTime != null
 
 private sealed interface RealtimeState {
     data object Loading : RealtimeState
@@ -125,7 +127,7 @@ fun StopDetailScreen(
     stop: StopData,
     onBack: () -> Unit,
     onLineClick: (String) -> Unit,
-    onVariantClick: (TimetableData) -> Unit = { onLineClick(it.line) },
+    onVariantClick: (TimetableData, Boolean) -> Unit = { table, _ -> onLineClick(table.line) },
     cityId: Int? = null,
     markTrackableDepartures: Boolean = false,
     markInvalidMidnightDepartures: Boolean = false,
@@ -229,7 +231,9 @@ fun StopDetailScreen(
         }
         else if (!portal || details != null) {
             if (localStop.timetables.isEmpty()) Text("Brak rozkładu dla przystanku.", Modifier.padding(16.dp))
-            else TimetableTab(localStop, localSchedule, onVariantClick)
+            else TimetableTab(localStop, localSchedule) { table ->
+                onVariantClick(table, portal && localSchedule?.portalRoutes?.isEmpty() == true)
+            }
         }
     }
 }
@@ -302,7 +306,7 @@ private fun DeparturesTab(
             try {
                 snapshotFlow { realtime }.collect { state ->
                     positions = if (state is RealtimeState.Available) {
-                        BoardPositions(state.data.fromPortal(), repository.boardVehicles(state.data))
+                        BoardPositions(state.data.fromPortal, repository.boardVehicles(state.data))
                     } else null
                 }
             } finally {
@@ -311,7 +315,7 @@ private fun DeparturesTab(
         }
     }
     val board = (realtime as? RealtimeState.Available)?.data
-    val vehicles = positions?.takeIf { it.fromPortal == board?.fromPortal() }?.vehicles.orEmpty()
+    val vehicles = positions?.takeIf { it.fromPortal == board?.fromPortal }?.vehicles.orEmpty()
     val boardDay = board?.serviceDayCode
     val departures = remember(stop, snapshot, board, now.toLocalDate(), now.hour, now.minute) {
         val current = if (snapshot != null && snapshot.portalRoutes.isNotEmpty() && boardDay != null) {
@@ -437,7 +441,10 @@ private fun DeparturesTab(
         item { Text("Rozkład zapisany lokalnie", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
         if (departures.isEmpty()) item { Text("Brak dalszych kursów w zapisanym kalendarzu.") }
         else items(departures) { departure ->
-            val update = cityId?.let { scheduledTrackingUpdate(it, stop, departure) }
+            val update = cityId?.let {
+                val scheduled = scheduledTrackingUpdate(it, stop, departure, snapshot?.portalRoutes?.isNotEmpty() == true)
+                scheduled.withPrediction(board?.let { data -> scheduled.matchingDeparture(data.departures) })
+            }
             DepartureCard(
                 departure = departure,
                 onLineClick = onLineClick,
@@ -548,7 +555,8 @@ private fun realtimeTrackingUpdate(
         direction = departure.direction,
         scheduledAtMillis = scheduledInstant.toEpochMilli(),
         scheduledSeconds = departure.scheduledSeconds,
-        tripId = departure.tripId,
+        tripId = departure.tripId.takeIf { it > 0 },
+        portal = departure.boardTime != null,
     )
 }
 
@@ -556,6 +564,7 @@ private fun scheduledTrackingUpdate(
     cityId: Int,
     stop: StopData,
     departure: UpcomingDeparture,
+    portal: Boolean,
 ): DepartureLiveUpdate = DepartureLiveUpdate(
     cityId = cityId,
     stopId = stop.id,
@@ -564,6 +573,8 @@ private fun scheduledTrackingUpdate(
     direction = departure.timetable.direction,
     scheduledAtMillis = departure.dateTime.atZone(TransitTime.zone).toInstant().toEpochMilli(),
     scheduledSeconds = departure.dateTime.toLocalTime().toSecondOfDay(),
+    isolatedSchedule = departure.isolated,
+    portal = portal,
 )
 
 internal fun pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture.scheduledInstantOrNull(now: LocalDateTime): Instant? {
@@ -580,7 +591,8 @@ internal fun pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture.scheduledInsta
 
 private fun DepartureOpenTarget?.matches(update: DepartureLiveUpdate): Boolean =
     this != null && cityId == update.cityId && stopId == update.stopId && line == update.line &&
-        (scheduledAtMillis == update.scheduledAtMillis || (tripId != null && tripId == update.tripId))
+        (portal == null || portal == update.portal) &&
+        (if (tripId != null && update.tripId != null) tripId == update.tripId else scheduledAtMillis == update.scheduledAtMillis)
 
 private fun String.toServerTimeOrNull(): LocalTime? =
     runCatching { LocalTime.parse(trim()) }.getOrNull()
@@ -696,11 +708,25 @@ private fun TimetableTab(stop: StopData, snapshot: ScheduleSnapshot?, onVariantC
 
 private fun nextDepartures(stop: StopData, snapshot: ScheduleSnapshot?, now: LocalDateTime): List<UpcomingDeparture> {
     snapshot?.let { downloadedSchedule ->
-        return nextScheduledDepartures(downloadedSchedule, stop, from = now).map { departure ->
+        val upcoming = nextScheduledDepartures(downloadedSchedule, stop, from = now)
+        // Include prior departures and those beyond the visible ten when checking for ambiguity.
+        val margin = Duration.ofMinutes(2 * MATCH_WINDOW_MINUTES)
+        val nearby = if (downloadedSchedule.portalRoutes.isEmpty() || upcoming.isEmpty()) emptyList() else {
+            nextScheduledDepartures(
+                downloadedSchedule, stop, from = now.minus(margin),
+                through = upcoming.last().scheduledAt.plus(margin), limit = Int.MAX_VALUE,
+            )
+        }
+        return upcoming.map { departure ->
             UpcomingDeparture(
                 timetable = departure.timetable,
                 dateTime = departure.scheduledAt,
                 nextDay = departure.scheduledAt.toLocalDate() != now.toLocalDate(),
+                isolated = nearby.count { other ->
+                    other.timetable.line == departure.timetable.line &&
+                        other.timetable.direction.equals(departure.timetable.direction, ignoreCase = true) &&
+                        Duration.between(other.scheduledAt, departure.scheduledAt).abs() <= margin
+                } == 1,
             )
         }
     }

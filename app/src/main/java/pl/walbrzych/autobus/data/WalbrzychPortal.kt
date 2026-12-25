@@ -196,6 +196,9 @@ internal class WalbrzychPortal(private val dir: File, private val client: Walbrz
             boards.clear()
             index = snapshot
         }
+        // Publish the new index first. A failed sync must leave the offline schedule intact.
+        // Keep one previous version for screens still using it during the transition.
+        prunePortalCache(dir, setOfNotNull(version.version, cached?.version?.version))
         SyncResult.Downloaded(snapshot)
     }
 
@@ -329,6 +332,27 @@ internal class WalbrzychPortal(private val dir: File, private val client: Walbrz
         @Volatile private var shared: WalbrzychPortal? = null
         fun instance(filesDir: File): WalbrzychPortal = shared ?: synchronized(this) {
             shared ?: WalbrzychPortal(File(filesDir, "walbrzych-portal")).also { shared = it }
+        }
+    }
+}
+
+/** Remove only files owned by the versioned cache. Cleanup is best effort. */
+internal fun prunePortalCache(dir: File, keep: Set<Int>) {
+    val metadata = Regex("""(?:day|empty-lines)-(\d+)\.gz""")
+    fun pruneDirectories(parent: File) {
+        parent.listFiles()?.forEach { folder ->
+            val version = folder.name.toIntOrNull() ?: return@forEach
+            if (version !in keep && folder.isDirectory && !Files.isSymbolicLink(folder.toPath())) {
+                folder.deleteRecursively()
+            }
+        }
+    }
+    runCatching {
+        pruneDirectories(dir)
+        pruneDirectories(File(dir, "trips"))
+        dir.listFiles()?.forEach { file ->
+            val version = metadata.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+            if (version != null && version !in keep && file.isFile) file.delete()
         }
     }
 }

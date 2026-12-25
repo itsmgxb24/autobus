@@ -86,3 +86,24 @@ MyBus nie może otworzyć sesji. Zapisany wcześniej rozkład nadal działa offl
 Szczecin korzysta z GTFS i GTFS-Realtime ZDiTM. Adresy, import ZIP i odczyt
 protobuf są w `ZditmGtfs.kt`. Plik `app/src/main/assets/data/walbrzych_stops.json`
 pozostaje przykładem danych i nie ogranicza liczby przystanków w aplikacji.
+
+## Śledzenie kursu i mapy w wersji 2.0.1
+
+Po wybraniu kursu na tablicy aplikacja zapamiętuje źródło, linię i identyfikator
+kursu na żywo. Zmiana prognozy aktualizuje powiadomienie i termin zakończenia
+śledzenia. Przy utracie połączenia aplikacja zachowuje ostatnią prognozę.
+
+Dla kursu wybranego z rozkładu najpierw sprawdza dokładną godzinę, linię
+i kierunek. Jeśli portal podaje już tylko minuty, aplikacja może przypisać
+prognozę do odjazdu, gdy jest jedna pasująca prognoza w granicach pięciu minut
+od planu i nie ma innego planowego odjazdu tej linii w tym kierunku w granicach
+dziesięciu minut. To oszacowanie. Gdy wynik jest niejednoznaczny, pozostaje
+godzina planowa. Po powiązaniu z kursem aplikacja wymaga zgodności identyfikatora.
+
+Na mapie wariantu linii aplikacja sprawdza listę pozostałych przystanków z
+CNR_GetVehicleTimeTable. Wspólna końcówka kilku znanych wariantów nie pozwala
+wskazać jednego z nich. Takich pojazdów aplikacja nie pokazuje na mapie wariantu.
+Mapa pojedynczego pojazdu pozostaje dostępna z tablicy.
+
+Po zapisaniu nowego katalogu aplikacja usuwa dane starsze niż poprzednia wersja.
+Poprzednią wersję zachowuje dla otwartych ekranów.

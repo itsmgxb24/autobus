@@ -66,4 +66,12 @@ class VehicleSelectionTest {
         activeCourseId = activeCourse,
         nextCourseId = nextCourse,
     )
+
+    @Test fun unknownCourseIsDifferentFromAConflictingCourse() {
+        assertNull(selectVehicleForDeparture(listOf(vehicle(123)), 312, 124))
+        assertNull(selectVehicleForDeparture(listOf(vehicle(null, 124)), 312, 124))
+        assertNull(selectVehicleForDeparture(listOf(vehicle(124)), 312, 124, "8"))
+        val unknown = vehicle(null)
+        assertEquals(unknown, selectVehicleForDeparture(listOf(unknown), 312, 124, "5"))
+    }
 }

@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteStatement
 import androidx.core.content.edit
+import androidx.core.database.sqlite.transaction
 import com.google.transit.realtime.GtfsRealtime
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -267,8 +268,7 @@ internal class GtfsScheduleStore(context: Context, private val cityId: Int) {
             "CREATE TABLE calendar(service_date TEXT PRIMARY KEY, active_services TEXT NOT NULL)",
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         ).forEach(database::execSQL)
-        database.beginTransaction()
-        try {
+        database.transaction {
             parseStops(database, zip)
             parseRoutes(database, zip)
             parseTrips(database, zip)
@@ -283,9 +283,6 @@ internal class GtfsScheduleStore(context: Context, private val cityId: Int) {
             database.execSQL("CREATE INDEX stop_times_stop ON stop_times(stop_id)")
             database.execSQL("CREATE INDEX stop_times_trip ON stop_times(trip_id)")
             database.execSQL("CREATE INDEX trips_service ON trips(service_id)")
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
         }
     }
 

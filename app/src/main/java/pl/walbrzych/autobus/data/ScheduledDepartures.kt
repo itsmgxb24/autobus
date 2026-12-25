@@ -18,12 +18,14 @@ fun nextScheduledDepartures(
     line: String? = null,
     from: LocalDateTime,
     limit: Int = 10,
+    through: LocalDateTime? = null,
 ): List<ScheduledDeparture> {
     require(limit > 0) { "limit musi być dodatni" }
     val result = mutableListOf<ScheduledDeparture>()
     // Start on the preceding service day: GTFS times may correctly be 24:xx.
     for (offset in -1..7) {
         val date = from.toLocalDate().plusDays(offset.toLong())
+        if (through != null && date.isAfter(through.toLocalDate())) break
         val dayCodes = snapshot.activeServiceCodes(date)
         if (dayCodes.isEmpty()) continue
         stop.timetables
@@ -34,7 +36,7 @@ fun nextScheduledDepartures(
                     ScheduledDeparture(timetable, LocalDateTime.of(date, time.localTime).plusDays(time.dayOffset))
                 }
             }
-            .filter { !it.scheduledAt.isBefore(from) }
+            .filter { it.scheduledAt >= from && (through == null || it.scheduledAt <= through) }
             .forEach(result::add)
         if (result.size >= limit) break
     }

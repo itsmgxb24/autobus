@@ -30,22 +30,31 @@ import org.json.JSONTokener
  */
 internal class WalbrzychGps(private val context: Context) {
     private val lock = Mutex()
-    private var page: WebView? = null
+    @Volatile private var page: WebView? = null
     private var sequence = 0
 
     suspend fun vehicles(line: String, direction: String = "", number: Int? = null): List<LiveVehicle> =
         lock.withLock {
             val path = "/Home/CNR_GetVehicles?r=${Uri.encode(line)}&d=&nb=${number ?: ""}"
             val vehicles = WalbrzychLive.vehicles(fetch(path), line, direction, number)
-            val vehicle = vehicles.singleOrNull() ?: return@withLock vehicles
-            if (number == null || vehicle.activeCourseId == null) return@withLock vehicles
-            try {
-                listOf(WalbrzychLive.enrich(vehicle, fetch("/Home/CNR_GetVehicleTimeTable?n=$number")))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                vehicles // Missing popover data must not erase a confirmed position.
+            // Only explicit map requests need stop sequences. Board refreshes use boardVehicles.
+            val result = vehicles.toMutableList()
+            // Bound the entire sequence, including the case where a failed fetch closes the session.
+            withTimeoutOrNull(12_000) {
+                for ((index, vehicle) in vehicles.withIndex()) {
+                    if (vehicle.activeCourseId == null || vehicle.sideNumber <= 0) continue
+                    try {
+                        val xml = fetch("/Home/CNR_GetVehicleTimeTable?n=${vehicle.sideNumber}")
+                        result[index] = WalbrzychLive.enrich(vehicle, xml)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep the position for the individual map even if the route is unavailable.
+                        if (page == null) break
+                    }
+                }
             }
+            result
         }
 
     /** The portal accepts a comma-separated list of side numbers for a single line. */

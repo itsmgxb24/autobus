@@ -66,11 +66,16 @@ class TransitRepository(
         withContext(Dispatchers.IO) {
             if (index.portalRoutes.isEmpty()) return@withContext index
             source.request({ portal.forStops(index, ids) }) {
-                val local = myBusStore.cachedSnapshot() ?: myBusSync.synchronize().snapshot
+                val local = myBusSchedule()
                 require(local.stops.map { it.id }.containsAll(ids)) { "Brak przystanku w MyBus." }
                 local
             }
         }
+
+    internal suspend fun myBusSchedule(): ScheduleSnapshot = withContext(Dispatchers.IO) {
+        require(city.dataSource == CityDataSource.MYBUS && source != WalbrzychApi.PORTAL)
+        myBusStore.cachedSnapshot() ?: myBusSync.synchronize().snapshot
+    }
 
     internal suspend fun portalTripRoute(index: ScheduleSnapshot, stopId: String, table: TimetableData) =
         withContext(Dispatchers.IO) {
@@ -150,23 +155,42 @@ class TransitRepository(
         }
     }
 
-    suspend fun vehicles(line: String, directionCode: String): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
+    suspend fun vehicles(
+        selected: TimetableData,
+        variants: List<TimetableData>,
+        portalSchedule: Boolean,
+    ): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (city.dataSource) {
-                CityDataSource.MYBUS -> source.request({ gps.value.vehicles(line, directionCode) }) {
-                    myBusService.vehicles(line, directionCode)
-                }
-                CityDataSource.ZDITM_GTFS -> zditmRealtime.vehicles().filter { vehicle ->
-                    vehicle.line == line && (directionCode.isBlank() || vehicle.directionCode == directionCode)
+            suspend fun myBusVehicles(table: TimetableData, options: List<TimetableData>) =
+                myBusService.vehicles(table.line, table.directionCode).filter { it.servesVariant(table, options, false) }
+
+            when {
+                city.dataSource == CityDataSource.ZDITM_GTFS ->
+                    zditmRealtime.vehicles().filter { it.servesVariant(selected, variants, false) }
+                !portalSchedule -> myBusVehicles(selected, variants)
+                else -> source.request({
+                    gps.value.vehicles(selected.line, selected.directionCode)
+                        .filter { it.servesVariant(selected, variants, true) }
+                }) {
+                    // Portal and MyBus variant codes are unrelated. Only switch on an exact route match.
+                    val options = myBusSchedule().stops.flatMap { it.timetables }
+                        .filter { it.line == selected.line }
+                        .distinctBy { Triple(it.variant, it.directionCode, it.routeStopIds) }
+                    val table = options.matchingRoute(selected) ?: return@request emptyList()
+                    myBusVehicles(table, options)
                 }
             }
         }
     }
 
-    suspend fun vehiclesBySideNumber(sideNumber: Int, line: String): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
+    suspend fun vehiclesBySideNumber(sideNumber: Int, line: String, portalBoard: Boolean): Result<List<LiveVehicle>> = withContext(Dispatchers.IO) {
         runCatching {
             when (city.dataSource) {
-                CityDataSource.MYBUS -> source.request({ gps.value.vehicles(line, number = sideNumber) }) {
+                CityDataSource.MYBUS -> if (portalBoard) {
+                    require(source != WalbrzychApi.MYBUS)
+                    gps.value.vehicles(line, number = sideNumber)
+                } else {
+                    require(source != WalbrzychApi.PORTAL)
                     myBusService.vehiclesBySideNumber(sideNumber)
                 }
                 CityDataSource.ZDITM_GTFS -> zditmRealtime.vehicles().filter { it.sideNumber == sideNumber }

@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_departure_background"
-    android:clipToOutline="true"
+    style="@style/WidgetRoot"
     android:gravity="center_vertical"
     android:orientation="vertical"
     android:paddingStart="12dp"

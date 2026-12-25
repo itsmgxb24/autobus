@@ -4,6 +4,7 @@ package pl.ruby.lubiechowlabs.autobus.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -146,12 +147,12 @@ private object Routes {
     const val STOP = "stop/{stopId}"
     const val STOP_PREFIX = "stop/"
     const val PROFILE = "fleet/{number}?trip={trip}"
-    const val VEHICLE = "vehicle/{sideNumber}/{departureId}/{stopId}/{line}"
+    const val VEHICLE = "vehicle/{sideNumber}/{departureId}/{stopId}/{line}/{portal}"
     const val VEHICLE_PREFIX = "vehicle/"
     const val LINES = "lines"
-    const val LINE = "line/{stopId}/{lineId}?variant={variant}"
+    const val LINE = "line/{stopId}/{lineId}?variant={variant}&fallback={fallback}"
     const val LINE_PREFIX = "line/"
-    const val LINE_MAP = "line_map/{stopId}/{lineId}/{variantKey}"
+    const val LINE_MAP = "line_map/{stopId}/{lineId}/{variantKey}?fallback={fallback}"
     const val LINE_MAP_PREFIX = "line_map/"
     const val TICKET = "ticket/{ticketId}"
     const val TICKET_PREFIX = "ticket/"
@@ -846,9 +847,9 @@ private fun TransitNavigation(
                             stop = stop,
                             onBack = navController::popBackStack,
                             onLineClick = { line -> navController.navigate("${Routes.LINE_PREFIX}${stop.id}/${Uri.encode(line)}") },
-                            onVariantClick = { table ->
+                            onVariantClick = { table, fallback ->
                                 navController.navigate(
-                                    "${Routes.LINE_PREFIX}${stop.id}/${Uri.encode(table.line)}?variant=${Uri.encode(table.variantKey())}",
+                                    "${Routes.LINE_PREFIX}${stop.id}/${Uri.encode(table.line)}?variant=${Uri.encode(table.variantKey())}&fallback=$fallback",
                                 )
                             },
                             cityId = city.id,
@@ -867,7 +868,7 @@ private fun TransitNavigation(
                             },
                             onVehicleMap = { target ->
                                 navController.navigate(
-                                    "${Routes.VEHICLE_PREFIX}${target.sideNumber}/${target.departureId}/${Uri.encode(target.departureStopId)}/${Uri.encode(target.line)}",
+                                    "${Routes.VEHICLE_PREFIX}${target.sideNumber}/${target.departureId}/${Uri.encode(target.departureStopId)}/${Uri.encode(target.line)}/${target.portal}",
                                 )
                             },
                         )
@@ -891,6 +892,7 @@ private fun TransitNavigation(
             composable(
                 route = Routes.VEHICLE,
                 arguments = listOf(
+                    navArgument("portal") { type = NavType.BoolType },
                     navArgument("sideNumber") { type = NavType.IntType },
                     navArgument("departureId") { type = NavType.IntType },
                     navArgument("stopId") { type = NavType.StringType },
@@ -908,7 +910,7 @@ private fun TransitNavigation(
                         MissingScreen("Nie znaleziono pojazdu.", navController::popBackStack)
                     } else {
                         VehicleMapScreen(
-                            target = VehicleMapTarget(sideNumber, departureId, stopId, line),
+                            target = VehicleMapTarget(sideNumber, departureId, stopId, line, entry.arguments?.getBoolean("portal") == true),
                             onProfile = if (!city.isWalbrzych) null else {
                                 { navController.navigate("fleet/$sideNumber?trip=" + Uri.encode("Linia $line")) }
                             },
@@ -924,6 +926,7 @@ private fun TransitNavigation(
                 arguments = listOf(
                     navArgument("stopId") { type = NavType.StringType },
                     navArgument("lineId") { type = NavType.StringType },
+                    navArgument("fallback") { type = NavType.BoolType; defaultValue = false },
                     navArgument("variant") { type = NavType.StringType; nullable = true; defaultValue = null },
                 ),
                 enterTransition = { detailEnterFromRight() },
@@ -934,17 +937,18 @@ private fun TransitNavigation(
                         val line = entry.arguments?.getString("lineId")
                         if (stop == null || line.isNullOrBlank()) MissingScreen("Nie znaleziono linii.", navController::popBackStack)
                         else WithLineVariant(snapshot, stop, line, entry.arguments?.getString("variant"),
-                            repository, navController::popBackStack) { selected ->
+                            entry.arguments?.getBoolean("fallback") == true, repository, navController::popBackStack) { selected, fallback ->
                             LineDetailScreen(
                                 stop = stop,
                                 line = line,
-                                allStops = stops,
+                                allStops = fallback?.stops ?: stops,
+                                portal = fallback == null && snapshot.portalRoutes.isNotEmpty(),
                                 initialVariant = selected,
                                 onBack = navController::popBackStack,
                                 repository = repository,
                                 onFullscreenMap = { variant ->
                                     navController.navigate(
-                                        "${Routes.LINE_MAP_PREFIX}${stop.id}/${Uri.encode(line)}/${Uri.encode(variant.variantKey())}",
+                                        "${Routes.LINE_MAP_PREFIX}${stop.id}/${Uri.encode(line)}/${Uri.encode(variant.variantKey())}?fallback=${fallback != null}",
                                     )
                                 },
                             )
@@ -956,6 +960,7 @@ private fun TransitNavigation(
                 arguments = listOf(
                     navArgument("stopId") { type = NavType.StringType },
                     navArgument("lineId") { type = NavType.StringType },
+                    navArgument("fallback") { type = NavType.BoolType; defaultValue = false },
                     navArgument("variantKey") { type = NavType.StringType },
                 ),
                 enterTransition = { detailEnterFromRight() },
@@ -967,9 +972,10 @@ private fun TransitNavigation(
                     val variantKey = entry.arguments?.getString("variantKey")
                     if (stop == null || line.isNullOrBlank() || variantKey == null) {
                         MissingScreen("Nie znaleziono przebiegu linii.", navController::popBackStack)
-                    } else WithLineVariant(snapshot, stop, line, variantKey, repository, navController::popBackStack) { selected ->
+                    } else WithLineVariant(snapshot, stop, line, variantKey,
+                        entry.arguments?.getBoolean("fallback") == true, repository, navController::popBackStack) { selected, fallback ->
                         val variant = requireNotNull(selected)
-                        val stopsById = stops.associateBy { it.id }
+                        val stopsById = (fallback?.stops ?: stops).associateBy { it.id }
                         FullscreenLineRouteMap(
                             stopsForRoute = variant.routeStopIds.mapNotNull(stopsById::get),
                             line = line,
@@ -1544,7 +1550,7 @@ private fun PrivacyPolicyScreen(onBack: () -> Unit) {
                         modifier = Modifier.clickable {
                             runCatching {
                                 context.startActivity(
-                                    Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:itsmgxb25@gmail.com")),
+                                    Intent(Intent.ACTION_SENDTO, "mailto:itsmgxb25@gmail.com".toUri()),
                                 )
                             }
                         },
@@ -2043,36 +2049,37 @@ private fun WithLineVariant(
     stop: StopData,
     line: String,
     key: String?,
+    useFallback: Boolean,
     repository: TransitRepository,
     onBack: () -> Unit,
-    content: @Composable (TimetableData?) -> Unit,
+    content: @Composable (TimetableData?, ScheduleSnapshot?) -> Unit,
 ) {
     if (key == null) {
-        content(null)
+        content(null, null)
         return
     }
     val portal = snapshot.portalRoutes.isNotEmpty()
-    val listed = remember(snapshot, line, key) {
+    val listed = if (useFallback) null else remember(snapshot, line, key) {
         snapshot.stops.flatMap { it.timetables }.filter { it.line == line }.findLineVariant(key, portal)
     }
     if (listed != null) {
-        content(listed)
+        content(listed, null)
         return
     }
-    if (!portal) {
+    if (!portal && !useFallback) {
         MissingScreen("Nie znaleziono wybranego wariantu.", onBack)
         return
     }
     // A minor variant may be available only in the timetable of a specific trip.
-    var route by remember(snapshot, stop.id, line, key) { mutableStateOf<Result<TimetableData>?>(null) }
-    LaunchedEffect(repository, snapshot, stop.id, line, key) {
+    var route by remember(repository, snapshot, stop.id, line, key, useFallback) {
+        mutableStateOf<Result<ResolvedVariant>?>(null)
+    }
+    LaunchedEffect(repository, snapshot, stop.id, line, key, useFallback) {
         route = try {
-            val details = repository.scheduleForStops(snapshot, setOf(stop.id))
-            require(details.portalRoutes.isNotEmpty())
-            val table = details.stops.first { it.id == stop.id }.timetables.first {
-                it.line == line && it.variantKey() == key
-            }
-            Result.success(repository.portalTripRoute(snapshot, stop.id, table))
+            val details = if (useFallback) repository.myBusSchedule() else repository.scheduleForStops(snapshot, setOf(stop.id))
+            Result.success(resolveVariant(details, stop.id, line, key) { table ->
+                repository.portalTripRoute(snapshot, stop.id, table)
+            })
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -2084,7 +2091,28 @@ private fun WithLineVariant(
         loaded == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        loaded.isSuccess -> content(loaded.getOrThrow())
+        loaded.isSuccess -> loaded.getOrThrow().let { content(it.table, it.fallback) }
         else -> MissingScreen(loaded.exceptionOrNull()!!.passengerMessage("Brak trasy wybranego wariantu."), onBack)
     }
+}
+
+internal data class ResolvedVariant(val table: TimetableData, val fallback: ScheduleSnapshot?)
+
+internal suspend fun resolveVariant(
+    details: ScheduleSnapshot,
+    stopId: String,
+    line: String,
+    key: String,
+    loadTrip: suspend (TimetableData) -> TimetableData,
+): ResolvedVariant {
+    if (details.portalRoutes.isEmpty()) {
+        // Other variants on the line need not serve the originally selected stop.
+        val table = details.stops.asSequence().flatMap { it.timetables.asSequence() }
+            .first { it.line == line && it.variantKey() == key }
+        return ResolvedVariant(table, details)
+    }
+    val table = details.stops.first { it.id == stopId }.timetables.first {
+        it.line == line && it.variantKey() == key
+    }
+    return ResolvedVariant(loadTrip(table), null)
 }
