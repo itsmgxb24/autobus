@@ -75,6 +75,7 @@ object MyBusXmlParser {
                 activeCourseId = element.optional("ik")?.trim()?.toLongOrNull(),
                 nextCourseId = element.optional("nk")?.trim()?.toLongOrNull(),
                 status = element.optional("s")?.trim().orEmpty(),
+                earlyBySeconds = activeDeviation(element.optional("s")?.trim().orEmpty(), element.optional("o").orEmpty()),
             )
         }
     }

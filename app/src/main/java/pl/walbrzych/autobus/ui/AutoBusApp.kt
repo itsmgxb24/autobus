@@ -145,6 +145,7 @@ private object Routes {
     const val MAP = "map"
     const val STOP = "stop/{stopId}"
     const val STOP_PREFIX = "stop/"
+    const val PROFILE = "fleet/{number}?trip={trip}"
     const val VEHICLE = "vehicle/{sideNumber}/{departureId}/{stopId}/{line}"
     const val VEHICLE_PREFIX = "vehicle/"
     const val LINES = "lines"
@@ -861,14 +862,32 @@ private fun TransitNavigation(
                                 FavoriteDeparturesWidgetProvider.requestRefresh(context)
                             },
                             liveUpdateTarget = departureToHighlight?.takeIf { it.stopId == stop.id },
-                            onVehicleMap = { departure ->
+                            onProfile = if (!city.isWalbrzych) null else { number, line, direction ->
+                                navController.navigate("fleet/$number?trip=" + Uri.encode("$line  ·  $direction"))
+                            },
+                            onVehicleMap = { target ->
                                 navController.navigate(
-                                    "${Routes.VEHICLE_PREFIX}${departure.n}/${departure.departureId}/${Uri.encode(stop.id)}/${Uri.encode(departure.line)}",
+                                    "${Routes.VEHICLE_PREFIX}${target.sideNumber}/${target.departureId}/${Uri.encode(target.departureStopId)}/${Uri.encode(target.line)}",
                                 )
                             },
                         )
                     }
                 }
+            composable(
+                route = Routes.PROFILE,
+                arguments = listOf(
+                    navArgument("number") { type = NavType.IntType },
+                    navArgument("trip") { type = NavType.StringType },
+                ),
+                enterTransition = { detailEnterFromRight() },
+                popExitTransition = { detailPopExitToRight() },
+            ) { entry ->
+                VehicleProfileScreen(
+                    entry.arguments!!.getInt("number"),
+                    entry.arguments?.getString("trip").orEmpty(),
+                    navController::popBackStack,
+                )
+            }
             composable(
                 route = Routes.VEHICLE,
                 arguments = listOf(
@@ -885,11 +904,14 @@ private fun TransitNavigation(
                     val departureId = entry.arguments?.getInt("departureId")
                     val stopId = entry.arguments?.getString("stopId")
                     val line = entry.arguments?.getString("line")
-                    if (sideNumber == null || sideNumber == 0 || departureId == null || stopId.isNullOrBlank() || line.isNullOrBlank()) {
+                    if (sideNumber == null || sideNumber <= 0 || departureId == null || stopId.isNullOrBlank() || line.isNullOrBlank()) {
                         MissingScreen("Nie znaleziono pojazdu.", navController::popBackStack)
                     } else {
                         VehicleMapScreen(
                             target = VehicleMapTarget(sideNumber, departureId, stopId, line),
+                            onProfile = if (!city.isWalbrzych) null else {
+                                { navController.navigate("fleet/$sideNumber?trip=" + Uri.encode("Linia $line")) }
+                            },
                             repository = repository,
                             snapshot = snapshot,
                             onBack = navController::popBackStack,
@@ -1563,6 +1585,27 @@ private fun OpenSourceInformationScreen(onBack: () -> Unit) {
                 )
             }
             item {
+                val links = androidx.compose.ui.platform.LocalUriHandler.current
+                SettingsGroup {
+                    ListItem(
+                        headlineContent = { Text("Zdjęcie poglądowe pojazdu") },
+                        supportingContent = {
+                            Text("„Solaris Urbino 2.jpg” · EdycjomanCommons, Wikimedia Commons, 2022. " +
+                                "Zmniejszono, przekonwertowano do PNG i przycięto w widoku. " +
+                                "Zdjęcie i jego adaptacja na licencji CC BY-SA 4.0.")
+                        },
+                    )
+                    Row(Modifier.padding(horizontal = 8.dp)) {
+                        TextButton(onClick = {
+                            links.openUri("https://commons.wikimedia.org/wiki/File:Solaris_Urbino_2.jpg")
+                        }) { Text("Źródło zdjęcia") }
+                        TextButton(onClick = {
+                            links.openUri("https://creativecommons.org/licenses/by-sa/4.0/")
+                        }) { Text("CC BY-SA 4.0") }
+                    }
+                }
+            }
+            item {
                 SettingsGroup {
                     OpenSourceEntry("Jetpack Compose i Material 3", "Apache License 2.0")
                     HorizontalDivider(modifier = Modifier.padding(start = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -1668,11 +1711,11 @@ private fun SettingsDeveloperScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     ListItem(
-                        headlineContent = { Text("Oznacz przejazdy n!=0") },
+                        headlineContent = { Text("Oznacz przejazdy n != 0") },
                         supportingContent = {
                             Text(
-                                "Oznacza przejazdy które mają opcję śledzenia. " +
-                                    "(Przejazdy dla których pole n zwracane przez `GetTimeTableReal` nie jest równe 0.)",
+                                "Pokazuje numer boczny pojazdu przy odjeździe (n w myBus, nb w portalu). " +
+                                    "Przycisk mapy działa także po wyłączeniu tej opcji.",
                             )
                         },
                         trailingContent = {

@@ -2,6 +2,7 @@
 
 package pl.ruby.lubiechowlabs.autobus.ui
 
+import androidx.compose.foundation.clickable
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -72,7 +73,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import pl.ruby.lubiechowlabs.autobus.data.LiveVehicle
 import pl.ruby.lubiechowlabs.autobus.data.scheduledDirection
 import pl.ruby.lubiechowlabs.autobus.data.DayType
 import pl.ruby.lubiechowlabs.autobus.data.RealTimeDepartures
@@ -101,9 +107,16 @@ private data class UpcomingDeparture(
     val nextDay: Boolean,
 )
 
+private data class BoardPositions(val fromPortal: Boolean, val vehicles: List<LiveVehicle>)
+
+private fun RealTimeDepartures.fromPortal(): Boolean = departures.firstOrNull()?.boardTime != null
+
 private sealed interface RealtimeState {
     data object Loading : RealtimeState
-    data class Available(val data: RealTimeDepartures) : RealtimeState
+    data class Available(
+        val data: RealTimeDepartures,
+        val received: LocalDateTime = TransitTime.now(),
+    ) : RealtimeState
     data class Unavailable(val message: String) : RealtimeState
 }
 
@@ -121,7 +134,8 @@ fun StopDetailScreen(
     isFavorite: Boolean = false,
     onFavoriteChange: (Boolean) -> Unit = {},
     liveUpdateTarget: DepartureOpenTarget? = null,
-    onVehicleMap: (pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture) -> Unit = {},
+    onProfile: ((Int, String, String) -> Unit)? = null,
+    onVehicleMap: (VehicleMapTarget) -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val portal = snapshot != null && snapshot.portalRoutes.isNotEmpty() && repository != null
@@ -209,6 +223,7 @@ fun StopDetailScreen(
                 markTrackableDepartures = markTrackableDepartures,
                 markInvalidMidnightDepartures = markInvalidMidnightDepartures,
                 liveUpdateTarget = liveUpdateTarget,
+                onProfile = onProfile,
                 onVehicleMap = onVehicleMap,
             )
         }
@@ -230,7 +245,8 @@ private fun DeparturesTab(
     markTrackableDepartures: Boolean,
     markInvalidMidnightDepartures: Boolean,
     liveUpdateTarget: DepartureOpenTarget?,
-    onVehicleMap: (pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture) -> Unit,
+    onProfile: ((Int, String, String) -> Unit)? = null,
+    onVehicleMap: (VehicleMapTarget) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val now by androidx.compose.runtime.produceState(TransitTime.now(), stop.id) {
@@ -276,7 +292,26 @@ private fun DeparturesTab(
             delay(20_000)
         }
     }
+    // Never block the first board or its 20-second refresh on the portal's WebView.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    VehicleSessionEffect(repository)
+    var positions by remember(stop.id, repository) { mutableStateOf<BoardPositions?>(null) }
+    LaunchedEffect(stop.id, repository, lifecycle) {
+        if (repository == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                snapshotFlow { realtime }.collect { state ->
+                    positions = if (state is RealtimeState.Available) {
+                        BoardPositions(state.data.fromPortal(), repository.boardVehicles(state.data))
+                    } else null
+                }
+            } finally {
+                positions = null
+            }
+        }
+    }
     val board = (realtime as? RealtimeState.Available)?.data
+    val vehicles = positions?.takeIf { it.fromPortal == board?.fromPortal() }?.vehicles.orEmpty()
     val boardDay = board?.serviceDayCode
     val departures = remember(stop, snapshot, board, now.toLocalDate(), now.hour, now.minute) {
         val current = if (snapshot != null && snapshot.portalRoutes.isNotEmpty() && boardDay != null) {
@@ -315,7 +350,14 @@ private fun DeparturesTab(
                     val update = cityId?.let {
                         realtimeTrackingUpdate(it, stop, departure, now)
                     }
+                    val number = departure.vehicleNumber
+                    val profileModifier = if (number != null && number > 0 && onProfile != null) {
+                        Modifier.clickable(onClickLabel = "Informacje o pojeździe") {
+                            onProfile(number, departure.line, departure.direction)
+                        }
+                    } else Modifier
                     Card(
+                        modifier = profileModifier,
                         colors = CardDefaults.cardColors(
                             containerColor = if (invalidScheduledTime) {
                                 MaterialTheme.colorScheme.errorContainer
@@ -331,31 +373,42 @@ private fun DeparturesTab(
                                 Text(departure.direction, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val serverClock = state.data.serverTime.toServerTimeOrNull() ?: now.toLocalTime()
                                 val label = if (invalidScheduledTime) "NIEPOPRAWNY!"
-                                else departure.stopDetailDepartureLabel(serverClock)
+                                else departure.stopDetailDepartureLabel(
+                                    serverClock, vehicles, Duration.between(state.received, now).seconds,
+                                )
                                 RealtimeDepartureLabel(
                                     label = label,
                                     blink = !invalidScheduledTime && departure.shouldBlinkSubMinuteEta(now.toLocalTime()),
                                     color = if (invalidScheduledTime) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 )
+                                if (markTrackableDepartures && departure.n != 0) {
+                                    Text(
+                                        buildString {
+                                            append("Nr boczny ${departure.n}")
+                                            departure.activeVehicle(vehicles)?.earlyBySeconds?.let { seconds ->
+                                                append(when {
+                                                    seconds < 0 -> " · opóźnienie ${-seconds.toLong()} s"
+                                                    seconds > 0 -> " · przyspieszenie $seconds s"
+                                                    else -> " · punktualnie"
+                                                })
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                            update?.let {
-                                val markTrackable = markTrackableDepartures && departure.n != 0
-                                if (markTrackable) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        TrackDepartureButton(
-                                            tracked = liveUpdateTarget.matches(it),
-                                            compact = true,
-                                            onClick = { startTracking(it) },
-                                        )
-                                        TrackableDepartureMarker(
-                                            onClick = { onVehicleMap(departure) },
-                                        )
-                                    }
-                                } else {
+                            val mapTarget = departure.vehicleMapTarget(stop.id)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                update?.let {
                                     TrackDepartureButton(
                                         tracked = liveUpdateTarget.matches(it),
+                                        compact = mapTarget != null,
                                         onClick = { startTracking(it) },
                                     )
+                                }
+                                if (mapTarget != null) {
+                                    VehicleMapButton(onClick = { onVehicleMap(mapTarget) })
                                 }
                             }
                         }
@@ -462,7 +515,7 @@ private fun TrackDepartureButton(tracked: Boolean, compact: Boolean = false, onC
 }
 
 @Composable
-private fun TrackableDepartureMarker(onClick: () -> Unit) {
+private fun VehicleMapButton(onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier

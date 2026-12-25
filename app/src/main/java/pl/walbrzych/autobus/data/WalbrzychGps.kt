@@ -48,6 +48,12 @@ internal class WalbrzychGps(private val context: Context) {
             }
         }
 
+    /** The portal accepts a comma-separated list of side numbers for a single line. */
+    suspend fun boardVehicles(line: String, numbers: Set<Int>): List<LiveVehicle> = lock.withLock {
+        val path = "/Home/CNR_GetVehicles?r=${Uri.encode(line)}&d=&nb=${numbers.joinToString(",")}"
+        WalbrzychLive.vehicles(fetch(path), line, "", null)
+    }
+
     /** Called on the main thread when the map leaves the composition. */
     fun close() {
         page?.destroy()

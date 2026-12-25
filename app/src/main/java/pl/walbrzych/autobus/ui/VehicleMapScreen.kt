@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import pl.ruby.lubiechowlabs.autobus.R
 import pl.ruby.lubiechowlabs.autobus.data.LiveVehicle
+import pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture
 import pl.ruby.lubiechowlabs.autobus.data.ScheduleSnapshot
 import pl.ruby.lubiechowlabs.autobus.data.TransitRepository
 import pl.ruby.lubiechowlabs.autobus.data.destinationLabel
@@ -47,12 +49,23 @@ import pl.ruby.lubiechowlabs.autobus.data.selectVehicleForDeparture
 import pl.ruby.lubiechowlabs.autobus.data.vehicleRouteProgress
 import java.time.LocalTime
 
+@Composable
+internal fun VehicleSessionEffect(repository: TransitRepository?) {
+    androidx.compose.runtime.DisposableEffect(repository) {
+        repository?.retainVehicleSession()
+        onDispose { repository?.releaseVehicleSession() }
+    }
+}
+
 data class VehicleMapTarget(
     val sideNumber: Int,
     val departureId: Int,
     val departureStopId: String,
     val line: String,
 )
+
+internal fun RealTimeDeparture.vehicleMapTarget(stopId: String): VehicleMapTarget? =
+    vehicleNumber?.takeIf { it > 0 }?.let { VehicleMapTarget(it, departureId, stopId, line) }
 
 private sealed interface VehiclePositionState {
     data object Loading : VehiclePositionState
@@ -76,8 +89,9 @@ fun VehicleMapScreen(
     repository: TransitRepository,
     snapshot: ScheduleSnapshot,
     onBack: () -> Unit,
+    onProfile: (() -> Unit)? = null,
 ) {
-    androidx.compose.runtime.DisposableEffect(repository) { onDispose { repository.closeVehicleMap() } }
+    VehicleSessionEffect(repository)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshRequest by remember { mutableIntStateOf(0) }
     var state by remember(target) { mutableStateOf<VehiclePositionState>(VehiclePositionState.Loading) }
@@ -112,6 +126,9 @@ fun VehicleMapScreen(
                     }
                 },
                 actions = {
+                    onProfile?.let { open ->
+                        IconButton(onClick = open) { Icon(Icons.Default.Info, "Informacje o pojeździe") }
+                    }
                     IconButton(
                         onClick = { refreshRequest++ },
                         enabled = !refreshing,
@@ -189,14 +206,14 @@ private suspend fun vehicleMapContent(
         repository.realTimeDepartures(stop.id).getOrNull()?.let { realtime ->
             val matchingDeparture = realtime.departures
                 .firstOrNull { departure ->
-                    departure.n == target.sideNumber && departure.line == target.line &&
+                    departure.vehicleNumber == target.sideNumber && departure.line == target.line &&
                         (vehicle.directionCode.isBlank() || departure.directionCode.isNullOrBlank() ||
                             departure.directionCode == vehicle.directionCode)
                 }
                 ?: realtime.departures.firstOrNull { departure ->
-                    departure.n == target.sideNumber && departure.line == target.line
+                    departure.vehicleNumber == target.sideNumber && departure.line == target.line
                 }
-            matchingDeparture?.mapEtaLabel(realtime.serverTime)
+            matchingDeparture?.mapEtaLabel(realtime.serverTime, vehicle)
         }
     }
     val directionLabel = progress?.directionLabel
@@ -215,9 +232,9 @@ private suspend fun vehicleMapContent(
     )
 }
 
-private fun pl.ruby.lubiechowlabs.autobus.data.RealTimeDeparture.mapEtaLabel(serverTime: String): String? {
+private fun RealTimeDeparture.mapEtaLabel(serverTime: String, vehicle: LiveVehicle): String? {
     val serverLocalTime = runCatching { LocalTime.parse(serverTime.trim()) }.getOrNull() ?: return null
-    val departureLabel = stopDetailDepartureLabel(serverLocalTime)
+    val departureLabel = stopDetailDepartureLabel(serverLocalTime, listOf(vehicle))
     return if (departureLabel.startsWith("Odjazd za ")) {
         departureLabel.removePrefix("Odjazd za ").removeSuffix(" min") + " m"
     } else {

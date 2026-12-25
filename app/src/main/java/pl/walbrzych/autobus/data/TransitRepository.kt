@@ -2,6 +2,7 @@ package pl.ruby.lubiechowlabs.autobus.data
 
 import android.content.Context
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -20,8 +21,16 @@ class TransitRepository(
 
     internal val emptyPortalLines get() = portal.emptyLines
 
-    fun closeVehicleMap() {
-        if (gps.isInitialized()) gps.value.close()
+    // Called on the main thread. During navigation both screens can be composed at once.
+    private var vehicleScreens = 0
+
+    internal fun retainVehicleSession() {
+        vehicleScreens++
+    }
+
+    internal fun releaseVehicleSession() {
+        check(vehicleScreens > 0)
+        if (--vehicleScreens == 0 && gps.isInitialized()) gps.value.close()
     }
 
     private val myBusStore by lazy { ScheduleFileStore(appContext, city.id) }
@@ -98,6 +107,33 @@ class TransitRepository(
             }
         }
     }
+
+    /** Enrich only visible stop boards. Never mix live course IDs from different operators. */
+    internal suspend fun boardVehicles(board: RealTimeDepartures): List<LiveVehicle> =
+        withContext(Dispatchers.IO) {
+            if (city.dataSource != CityDataSource.MYBUS) return@withContext emptyList()
+            val candidates = board.departures.filter {
+                it.vehicleNumber != null && !it.hasSubMinuteEta && it.etaMinutes == null
+            }
+            if (candidates.isEmpty()) return@withContext emptyList()
+
+            suspend fun optional(fetch: suspend () -> List<LiveVehicle>) = try {
+                fetch()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList<LiveVehicle>() // The stop board is still usable if GPS is unavailable.
+            }
+
+            // In AUTO mode the board itself can come from the fallback.
+            if (candidates.first().boardTime != null) {
+                candidates.groupBy { it.line }.flatMap { (line, rows) ->
+                    optional { gps.value.boardVehicles(line, rows.mapNotNull { it.vehicleNumber }.toSet()) }
+                }
+            } else {
+                optional { myBusService.vehiclesBySideNumbers(candidates.mapNotNull { it.vehicleNumber }.toSet()) }
+            }
+        }
 
     /** Not called by stop UI: nUqTripId is obtained only from the route-planner response. */
     suspend fun departureInfo(date: LocalDate, stopId: String, uniqueTripId: Long): Result<DepartureInfo?> = withContext(Dispatchers.IO) {

@@ -83,11 +83,14 @@ class MyBusHttpClient(
         )
 
     override suspend fun vehiclesBySideNumber(sideNumber: Int): List<LiveVehicle> =
+        vehiclesBySideNumbers(setOf(sideNumber))
+
+    internal suspend fun vehiclesBySideNumbers(numbers: Set<Int>): List<LiveVehicle> =
         MyBusXmlParser.parseVehicles(
             get(
                 "GetVehicles",
                 mapOf(
-                    "cNbLst" to sideNumber.toString(),
+                    "cNbLst" to numbers.joinToString(","),
                     "cIdLst" to "",
                     "cRouteLst" to "",
                     "cTrackLst" to "",

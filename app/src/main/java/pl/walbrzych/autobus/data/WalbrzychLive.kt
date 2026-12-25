@@ -50,7 +50,8 @@ internal object WalbrzychLive {
                 }
                 RealTimeDeparture(id, id, line, route.value("dir"), null,
                     predicted.toLocalTime().toSecondOfDay(), display, row.value("m").toInt(),
-                    number, number ?: 0, boardTime = predicted)
+                    number, number ?: 0, boardTime = predicted,
+                    boardSecondsRemaining = seconds?.toInt())
             }
         }
         return RealTimeDepartures(server.toString(), stop.value("ds").ifBlank { null }, rows,
@@ -78,6 +79,7 @@ internal object WalbrzychLive {
                 },
                 reportedAt = "", activeCourseId = fields.optLong(5).takeIf { it > 0 },
                 nextCourseId = fields.optLong(17).takeIf { it > 0 }, status = fields.optString(15),
+                earlyBySeconds = activeDeviation(fields.optString(15), fields.optString(13)),
             )
         }
 

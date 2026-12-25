@@ -57,7 +57,7 @@ fun LineDetailScreen(
     repository: TransitRepository,
     onFullscreenMap: (TimetableData) -> Unit,
 ) {
-    androidx.compose.runtime.DisposableEffect(repository) { onDispose { repository.closeVehicleMap() } }
+    VehicleSessionEffect(repository)
     val variants = remember(allStops, line, initialVariant) {
         val listed = allStops.flatMap { it.timetables }.filter { it.line == line && it.direction.isNotBlank() }
         (listed + listOfNotNull(initialVariant)).distinctBy { it.variantKey() }

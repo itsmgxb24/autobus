@@ -54,6 +54,8 @@ data class RealTimeDeparture(
     val n: Int = 0,
     /** A board prediction has no published scheduled time. Keep its actual date for midnight. */
     val boardTime: java.time.LocalDateTime? = null,
+    /** GetTimetableReal.s occurs on both clock and ETA rows. It is not a live flag. */
+    val boardSecondsRemaining: Int? = null,
 ) {
     /** A valid MyBus clock value belongs to one calendar day. */
     val hasInvalidScheduledTime: Boolean
@@ -70,29 +72,33 @@ data class RealTimeDeparture(
     val arrivalLabel: String = etaMinutes?.let { "Przyjazd za $it min" }
         ?: "Przyjazd: ${displayValue.trim()}"
 
-    /**
-     * Wording used exclusively by the real-time rows on the stop-detail screen.
-     * A non-zero `n` marks an API response eligible to show its ETA, but only for
-     * a future course strictly closer than thirty minutes.
-     */
-    fun stopDetailDepartureLabel(serverTime: LocalTime): String {
-        if (boardTime != null) return when {
-            hasSubMinuteEta -> "Odjazd za <1 min"
-            etaMinutes != null -> "Odjazd za $etaMinutes min"
-            else -> "Odjazd: ${boardTime.format(TIME_FORMAT)}"
+    /** A side number can be assigned to a later trip. Only the current trip has a usable deviation. */
+    internal fun activeVehicle(vehicles: List<LiveVehicle>): LiveVehicle? =
+        vehicles.singleOrNull { vehicle ->
+            vehicle.sideNumber == vehicleNumber && vehicle.line == line && departureId > 0 &&
+                vehicle.activeCourseId == departureId.toLong() && vehicle.earlyBySeconds != null
         }
+
+    /** Clock rows can already contain the adjustment, so never add the deviation twice. */
+    fun stopDetailDepartureLabel(
+        serverTime: LocalTime,
+        vehicles: List<LiveVehicle> = emptyList(),
+        elapsedSeconds: Long = 0,
+    ): String {
         val scheduledTime = scheduledTimeOrNull() ?: return "Odjazd: —"
-        var secondsUntilDeparture = Duration.between(serverTime, scheduledTime).seconds
-        // The API provides only a clock value. Around midnight, a small early-morning
-        // time can belong to the following service day rather than a course already gone.
-        if (secondsUntilDeparture <= 0 && serverTime.hour >= 18 && scheduledTime.hour < 6) {
-            secondsUntilDeparture += 24 * 60 * 60
-        }
-        if (n != 0 && secondsUntilDeparture in 1 until THIRTY_MINUTES_SECONDS) {
+        // A live prediction can exceed 30 minutes or outlast the scheduled clock.
+        if (boardTime != null || n != 0) {
             if (hasSubMinuteEta) return "Odjazd za <1 min"
             etaMinutes?.let { return "Odjazd za $it min" }
         }
-        return "Odjazd: ${displayTimeOrScheduledTime(scheduledTime)}"
+        if (activeVehicle(vehicles) != null) {
+            val remaining = if (boardTime != null) boardSecondsRemaining?.toLong() else secondsUntil(serverTime)
+            if (remaining != null && remaining >= 0) {
+                val seconds = remaining - elapsedSeconds.coerceAtLeast(0)
+                return if (seconds < 60) "Odjazd za <1 min" else "Odjazd za ${seconds / 60} min"
+            }
+        }
+        return "Odjazd: ${boardTime?.format(TIME_FORMAT) ?: displayTimeOrScheduledTime(scheduledTime)}"
     }
 
     /** The UI uses this only for the explicit live '<1 min' state. */
@@ -118,7 +124,6 @@ data class RealTimeDeparture(
 
     private companion object {
         const val SECONDS_PER_DAY = 24 * 60 * 60
-        const val THIRTY_MINUTES_SECONDS = 30 * 60L
         const val SUB_MINUTE_BLINK_SECONDS = 30L
         val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
@@ -165,7 +170,13 @@ data class LiveVehicle(
     val nextCourseId: Long? = null,
     val status: String = "",
     val upcomingStops: List<VehicleStop> = emptyList(),
+    /** Positive means ahead, negative means late. Zero is a confirmed on-time report. */
+    val earlyBySeconds: Int? = null,
 )
+
+/** Other statuses can reuse the same numeric field for a layover or time to the next trip. */
+internal fun activeDeviation(status: String, raw: String): Int? =
+    raw.trim().toIntOrNull()?.takeIf { status == "1" || status == "2" }
 
 data class VehicleStop(val id: String, val name: String, val seconds: Int)
 

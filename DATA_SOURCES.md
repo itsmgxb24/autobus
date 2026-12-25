@@ -20,14 +20,31 @@ Portal zawsze używa HTTPS. Przełącznik HTTPS dotyczy połączeń MyBus.
 | GetBusStopTimeTable | busStopId, routeId, ttId | Minuty od północy, dni, kierunki i planowe tripId |
 | GetTripTimeTable | tripId, ttId | Kolejność i planowe czasy przystanków kursu |
 | GetTimetableReal | busStopId | Tablica XML. Pole t zawiera ETA lub godzinę, s to czas względny |
-| CNR_GetVehicles | r, d, nb | Bieżące pozycje i identyfikatory kursów |
+| CNR_GetVehicles | r, d, nb | Pozycje, identyfikatory kursów, stan i odchylenie w sekundach |
 | CNR_GetVehicleTimeTable | n | Kierunek i pozostałe przystanki pojazdu |
 
-Dane GPS wymagają sesji portalu. Na ekranie mapy aplikacja uruchamia stronę operatora
+Dane GPS wymagają sesji portalu. Na ekranie mapy oraz przy sprawdzaniu odchyleń na
+otwartej tablicy przystanku aplikacja uruchamia stronę operatora
 w WebView, pobiera odpowiedzi przez jej klienta AJAX i parsuje XML w Kotlinie.
 Zapytanie o pojedynczy pojazd zawiera linię i numer boczny. Aplikacja odróżnia kurs
 aktywny od następnego. Identyfikatory kursów planowych, kursów na żywo i zapytań
 MyBus należą do osobnych przestrzeni.
+
+Na ekranie przystanku pierwszeństwo ma prognoza w minutach z `t` portalu lub
+z `v` myBus dla kursu z `n != 0`. Dla wpisów godzinowych z numerem bocznym
+aplikacja sprawdza pojazdy w tle podczas wyświetlania tablicy. Zapytania do
+portalu grupuje według linii, a do myBus wysyła listę numerów bocznych.
+Odczyt odchylenia wymaga zgodności linii, numeru bocznego i aktywnego kursu
+(`id` z tablicy z polem 5 w CNR lub `i` z `ik` w myBus). Następny kurs nie wystarcza.
+
+W stanach 1 i 2 pole 13 w CNR (`Odchylenie` w kodzie portalu) i atrybut `o`
+w myBus podają sekundy. Wartość ujemna oznacza opóźnienie, dodatnia przyspieszenie,
+a zero jazdę zgodnie z planem. W innych stanach liczba może oznaczać czas postoju.
+Po potwierdzeniu odchylenia aplikacja pokazuje pozostałe pełne minuty, również
+powyżej 30 minut. Używa czasu z tablicy, który może już obejmować odchylenie
+(`s` w portalu, `t` względem zegara serwera w myBus). Nie dodaje go ponownie.
+Samo `s` nie potwierdza prognozy. Przy braku potwierdzenia pozostaje godzina.
+Odczyt odchyleń na żądanie nie uruchamia WebView w usługach ani widżetach.
 
 Portal udostępnia godziny oddzielnie dla każdej pary przystanku i linii.
 Aplikacja pobiera katalog i przebiegi linii po zmianie wersji, a godziny przy otwarciu

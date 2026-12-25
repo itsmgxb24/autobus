@@ -7,26 +7,26 @@ import org.junit.Test
 
 class StopDetailDepartureLabelTest {
     @Test
-    fun showsEtaOnlyForANonZeroNAndAFutureDepartureInsideThirtyMinutes() {
+    fun showsTheServerEtaInsteadOfSubtractingThePlannedTime() {
         val departure = departure(n = 312, scheduledSeconds = 12 * 3_600 + 29 * 60, displayValue = "11 min")
 
         assertEquals("Odjazd za 11 min", departure.stopDetailDepartureLabel(LocalTime.of(12, 0)))
     }
 
     @Test
-    fun exactlyThirtyMinutesUsesTheClockTime() {
+    fun explicitLivePredictionIsNotHiddenAtThirtyMinutes() {
         val departure = departure(n = 312, scheduledSeconds = 12 * 3_600 + 30 * 60, displayValue = "11 min")
 
-        assertEquals("Odjazd: 12:30", departure.stopDetailDepartureLabel(LocalTime.of(12, 0)))
+        assertEquals("Odjazd za 11 min", departure.stopDetailDepartureLabel(LocalTime.of(12, 0)))
     }
 
     @Test
-    fun zeroNAndPastDeparturesUseTheClockTime() {
+    fun unassignedCourseKeepsClockButDelayedLiveCourseKeepsEta() {
         val withoutLiveFlag = departure(n = 0, scheduledSeconds = 12 * 3_600 + 10 * 60, displayValue = "6 min")
         val past = departure(n = 312, scheduledSeconds = 11 * 3_600 + 59 * 60, displayValue = "1 min")
 
         assertEquals("Odjazd: 12:10", withoutLiveFlag.stopDetailDepartureLabel(LocalTime.of(12, 0)))
-        assertEquals("Odjazd: 11:59", past.stopDetailDepartureLabel(LocalTime.of(12, 0)))
+        assertEquals("Odjazd za 1 min", past.stopDetailDepartureLabel(LocalTime.of(12, 0)))
     }
 
     @Test
